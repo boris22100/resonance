@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Resonance</title>
+<style>
+:root{--bg:#0e1116;--card:#171b22;--line:#262c36;--fg:#e8ebf0;--mut:#8a93a3;--acc:#31d0c2;--on-acc:#04201d;--err:#ff6b6b;--ok:#5ad38a}
+@media (prefers-color-scheme:light){:root{--bg:#f4f6f9;--card:#fff;--line:#dde2ea;--fg:#1a1f29;--mut:#667085;--acc:#0a7468;--on-acc:#fff;--err:#c62828;--ok:#137a3f}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif}
+main{max-width:780px;margin:0 auto;padding:24px 16px 64px}h1{margin:0 0 4px;font-size:26px}h1 span{color:var(--acc)}
+.sub{color:var(--mut);margin:0 0 20px}.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:16px}
+h2{margin:0 0 10px;font-size:16px}label{display:block;color:var(--mut);font-size:13px;margin:10px 0 4px}
+input,select,textarea,button{font:inherit;color:inherit}input,select,textarea{width:100%;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+textarea{min-height:84px;resize:vertical}button{background:var(--acc);color:var(--on-acc);border:0;border-radius:8px;padding:8px 14px;font-weight:600;cursor:pointer}
+button.ghost{background:transparent;color:var(--fg);border:1px solid var(--line)}button:disabled{opacity:.5;cursor:not-allowed}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.row>*{flex:1}.row>button{flex:0 0 auto}
+.pill{display:inline-block;padding:2px 10px;border-radius:99px;font-size:12px;border:1px solid var(--line)}.ok{color:var(--ok)}.err{color:var(--err)}.mut{color:var(--mut)}
+.dirs{border:1px solid var(--line);border-radius:8px;max-height:180px;overflow:auto;margin-top:6px}
+.dirs button{display:block;width:100%;text-align:left;background:transparent;color:var(--fg);border-radius:0;font-weight:400;border-bottom:1px solid var(--line)}.dirs button:hover{background:var(--bg)}.dirs .mut{padding:6px 10px}
+:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+pre{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px;max-height:200px;overflow:auto;font-size:12px;white-space:pre-wrap;margin:8px 0 0}
+a{color:var(--acc)}.job{border-top:1px solid var(--line);padding:10px 0}.job:first-child{border:0}
+</style>
+</head>
+<body><main>
+<h1>Reso<span>nance</span></h1>
+<p class="sub">Interface web pour <a href="https://github.com/oskvr37/tiddl" target="_blank" rel="noopener">tiddl</a>. Abonnement Tidal requis, usage personnel.</p>
+
+<section class="card" id="auth"><h2>1. Connexion Tidal</h2><div id="authBody" class="mut" aria-live="polite">Chargement…</div></section>
+
+<section class="card"><h2>2. Téléchargement</h2>
+  <label for="urls">Liens Tidal (un par ligne) ou <code>album/12345</code></label>
+  <textarea id="urls" placeholder="https://tidal.com/album/35723170"></textarea>
+  <div class="row">
+    <div><label for="quality">Qualité</label><select id="quality">
+      <option value="max">MAX : FLAC jusqu'à 24-bit/192 kHz</option>
+      <option value="high">HIGH : FLAC 16-bit/44,1 kHz</option>
+      <option value="normal">NORMAL : AAC 320 kbps</option>
+      <option value="low">LOW : AAC 96 kbps</option></select></div>
+    <div><label for="threads">Téléchargements simultanés</label><select id="threads"><option>1</option><option selected>2</option><option>3</option><option>4</option></select></div>
+  </div>
+  <label for="dest">Dossier de destination (dans le volume monté <code>/music</code>)</label>
+  <div class="row"><input id="dest" readonly value="/"><button class="ghost" id="newDir">Nouveau dossier</button></div>
+  <div class="dirs" id="dirs" role="group" aria-label="Sous-dossiers"></div>
+  <p style="margin:14px 0 0"><button id="go" disabled>Télécharger</button> <span id="msg" class="err" role="alert"></span></p>
+</section>
+
+<section class="card"><h2>3. Suivi</h2><div id="jobs" class="mut" aria-live="polite">Aucun téléchargement.</div></section>
+</main>
+<script>
+const $=s=>document.querySelector(s);
+const api=(u,o={})=>fetch(u,{headers:{'Content-Type':'application/json'},...o}).then(async r=>{const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.detail||r.statusText);return d});
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+let logged=false,cwd='';
+
+async function refreshAuth(){
+  const a=await api('/api/auth');logged=a.logged_in;let h='';
+  if(a.logged_in){
+    h=`<span class="pill ok">Connecté</span> <span class="mut">utilisateur ${esc(a.user_id||'?')} · ${esc(a.country||'')}${a.expired?' · jeton expiré (refresh auto à la prochaine commande)':''}</span>
+       <p><button class="ghost" onclick="logout()">Se déconnecter</button></p>`;
+  }else if(a.login.status==='waiting'&&a.login.url){
+    h=`<p>Ouvrez ce lien, connectez-vous à Tidal et autorisez l'appareil :</p>
+       <p><a href="${esc(a.login.url)}" target="_blank" rel="noopener">${esc(a.login.url)}</a></p><p class="mut">En attente de validation…</p>`;
+  }else if(a.login.status==='starting'){h='<p class="mut">Demande d\'un code à Tidal…</p>';}
+  else{h=`<span class="pill err">Non connecté</span> ${a.login.status==='failed'?'<span class="err"> Échec ou délai dépassé.</span>':''}
+       <p><button onclick="login()">Se connecter à Tidal</button></p>`;}
+  $('#authBody').innerHTML=h;$('#go').disabled=!logged;
+}
+async function login(){await api('/api/auth/login',{method:'POST'});poll()}
+async function logout(){await api('/api/auth/logout',{method:'POST'});refreshAuth()}
+async function poll(){await refreshAuth();if(!logged)setTimeout(()=>{if(!logged)poll()},2000)}
+
+async function loadDirs(p){
+  const d=await api('/api/fs?path='+encodeURIComponent(p));cwd=d.path;$('#dest').value='/'+d.path;
+  let h=d.parent!==null?`<button type="button" data-p="${esc(d.parent)}">⬑ Dossier parent</button>`:'';
+  h+=d.dirs.map(n=>`<button type="button" data-p="${esc((d.path?d.path+'/':'')+n)}"><span aria-hidden="true">📁</span> ${esc(n)}</button>`).join('');
+  $('#dirs').innerHTML=h||'<p class="mut" style="margin:0">Aucun sous-dossier</p>';
+}
+$('#dirs').onclick=e=>{const p=e.target.closest('[data-p]');if(p)loadDirs(p.dataset.p)};
+$('#newDir').onclick=async()=>{const n=prompt('Nom du nouveau dossier');if(!n)return;
+  try{await api('/api/fs/mkdir',{method:'POST',body:JSON.stringify({path:cwd,name:n})});loadDirs(cwd)}catch(e){alert(e.message)}};
+
+$('#go').onclick=async()=>{
+  $('#msg').textContent='';
+  try{await api('/api/downloads',{method:'POST',body:JSON.stringify({
+    urls:$('#urls').value.split('\n'),quality:$('#quality').value,path:cwd,threads:+$('#threads').value})});
+    $('#urls').value='';refreshJobs()}catch(e){$('#msg').textContent=e.message}};
+
+async function refreshJobs(){
+  const js=await api('/api/downloads');if(!js.length)return;
+  $('#jobs').innerHTML=js.map(j=>`<div class="job"><b>${esc(j.urls.join(', '))}</b>
+    <span class="pill ${j.status==='done'?'ok':j.status==='failed'?'err':''}">${j.status}</span>
+    <span class="mut">${esc(j.quality)} → ${esc(j.path)}</span>
+    ${j.status==='running'?`<button class="ghost" onclick="cancel('${j.id}')">Annuler</button>`:''}
+    <pre aria-label="Dernière ligne de log">${esc(j.last||'…')}</pre></div>`).join('');
+}
+async function cancel(id){await api(`/api/downloads/${id}/cancel`,{method:'POST'});refreshJobs()}
+
+refreshAuth();loadDirs('');refreshJobs();setInterval(refreshJobs,2000);setInterval(()=>{if(!logged)refreshAuth()},5000);
+</script></body></html>

@@ -1,0 +1,130 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      - run: python -m pytest -q tests
+
+  vulncheck:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: pip-audit (dépendances Python)
+        run: |
+          pip install pip-audit
+          pip-audit -r requirements.txt --strict
+
+  gitleaks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # tout l'historique, pas seulement le dernier commit
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Dépôt d'organisation : ajouter GITLEAKS_LICENSE en secret
+
+  a11y:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: pip install -r requirements.txt
+      - name: Démarrer l'app (faux tiddl, aucun appel Tidal)
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin" "$RUNNER_TEMP/music" "$RUNNER_TEMP/cfg"
+          MUSIC_ROOT="$RUNNER_TEMP/music" TIDDL_PATH="$RUNNER_TEMP/cfg" \
+            nohup python -m uvicorn app.main:app --port 8080 > app.log 2>&1 &
+          for i in $(seq 1 30); do curl -fs http://127.0.0.1:8080/api/health && break; sleep 1; done
+      - name: pa11y-ci (WCAG 2 AA)
+        run: npx --yes pa11y-ci@4 --config .pa11yci.json
+      - if: failure()
+        run: cat app.log
+
+  image:
+    needs: [tests, vulncheck, gitleaks, a11y]
+    runs-on: ubuntu-24.04          # runner amd64
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build (linux/amd64 uniquement)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: resonance:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Trivy (CVE HIGH/CRITICAL de l'image)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: resonance:ci
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+      - name: Smoke test
+        run: |
+          docker run -d --name r -p 8080:8080 resonance:ci
+          for i in $(seq 1 30); do curl -fs http://127.0.0.1:8080/api/health && exit 0; sleep 1; done
+          docker logs r; exit 1
+      - name: Connexion à GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Métadonnées
+        if: github.event_name != 'pull_request'
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
+            type=sha
+      - name: Push (linux/amd64)
+        if: github.event_name != 'pull_request'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha

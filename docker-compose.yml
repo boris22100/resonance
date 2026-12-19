@@ -1,0 +1,21 @@
+services:
+  resonance:
+    build:
+      context: .
+      args:
+        PUID: ${PUID:-1000}
+        PGID: ${PGID:-1000}
+    container_name: resonance
+    platform: linux/amd64
+    restart: unless-stopped
+    ports:
+      # Local uniquement : l'interface a accès à votre session Tidal.
+      - "127.0.0.1:${PORT:-8080}:8080"
+    volumes:
+      # Dossier de l'hôte où atterrissent les fichiers (Windows : D:/Musique/Tidal)
+      - "${MUSIC_DIR:-./music}:/music"
+      # Jeton Tidal + config tiddl (survit aux rebuilds)
+      - resonance-config:/config
+
+volumes:
+  resonance-config:
