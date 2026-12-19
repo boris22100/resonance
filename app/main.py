@@ -6,6 +6,7 @@ import re
 import time
 import uuid
 from pathlib import Path
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
@@ -17,10 +18,10 @@ TIDDL_PATH = Path(os.environ.get("TIDDL_PATH", "/config"))
 AUTH_FILE = TIDDL_PATH / "auth.json"
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 LOGIN_URL = re.compile(r"https?://[^\s'\"]*tidal\.com[^\s'\"]*")
-TIDAL_RES = re.compile(
-    r"^(https?://(www\.|listen\.)?tidal\.com/(browse/)?)?"
-    r"(track|album|artist|playlist|mix|video)/[\w-]+(/[\w-]+)*(\?\S*)?$"
-)
+BOX = " │┃╭╮╰╯┏┓┗┛─━┌┐└┘├┤┬┴┼"  # bordures des panneaux d'erreur rich
+RES_TYPES = ("track", "video", "album", "playlist", "artist", "mix")
+DIGIT_TYPES = {"track", "video", "album", "artist"}
+TIDAL_HOSTS = {"tidal.com", "www.tidal.com", "listen.tidal.com", "link.tidal.com"}
 QUALITIES = {"low", "normal", "high", "max"}
 
 app = FastAPI(title="Resonance")
@@ -38,6 +39,35 @@ def safe_path(rel: str) -> Path:
 
 def clean(line: str) -> str:
     return ANSI.sub("", line).replace("\r", "").strip()
+
+
+def clean_job_line(line: str) -> str:
+    """Nettoie une ligne de sortie tiddl : ANSI, retours chariot et bordures de panneaux rich."""
+    return clean(line).strip(BOX)
+
+
+def normalize_resource(raw: str) -> str:
+    """Transforme un lien Tidal en `type/id` (ce que tiddl sait lire).
+
+    Gère les URL avec « slug », ex. https://tidal.com/album/dandelion/513584742,
+    que tiddl rejette (il prend « dandelion » pour l'identifiant).
+    """
+    raw = raw.strip()
+    parsed = urlparse(raw)
+    if parsed.scheme and (parsed.scheme not in ("http", "https") or parsed.hostname not in TIDAL_HOSTS):
+        raise ValueError("hôte non reconnu")
+    segs = [x for x in parsed.path.split("/") if x]
+    for i, seg in enumerate(segs):
+        if seg not in RES_TYPES:
+            continue
+        rest = segs[i + 1:]
+        if seg in DIGIT_TYPES:
+            rid = next((x for x in rest if x.isdigit()), None)
+        else:
+            rid = rest[0] if rest and re.fullmatch(r"[\w-]+", rest[0]) else None
+        if rid:
+            return f"{seg}/{rid}"
+    raise ValueError("type ou identifiant introuvable")
 
 
 # ---------- Auth ----------
@@ -156,9 +186,10 @@ async def run_job(job: dict, cmd: list[str]):
     async for raw in proc.stdout:
         # rich réécrit la barre de progression avec des \r : on garde le dernier segment
         for seg in raw.decode(errors="replace").split("\r"):
-            line = clean(seg)
+            line = clean_job_line(seg)
             if line:
                 job["log"].append(line)
+                print(f"[job {job['id']}] {line}", flush=True)  # visible dans `docker compose logs`
         job["log"] = job["log"][-400:]
     code = await proc.wait()
     job["status"] = "cancelled" if job["status"] == "cancelling" else ("done" if code == 0 else "failed")
@@ -169,12 +200,17 @@ async def run_job(job: dict, cmd: list[str]):
 async def start_download(req: DownloadReq):
     if not auth_info()["logged_in"]:
         raise HTTPException(401, "Non connecté à Tidal")
-    urls = [u.strip() for u in req.urls if u.strip()]
-    if not urls:
+    raw_urls = [u.strip() for u in req.urls if u.strip()]
+    if not raw_urls:
         raise HTTPException(400, "Aucune URL")
-    bad = [u for u in urls if not TIDAL_RES.match(u)]
-    if bad:
-        raise HTTPException(400, f"URL Tidal non reconnue : {bad[0]}")
+    urls = []
+    for u in raw_urls:
+        try:
+            r = normalize_resource(u)
+        except ValueError:
+            raise HTTPException(400, f"URL Tidal non reconnue : {u[:120]}")
+        if r not in urls:
+            urls.append(r)
     if req.quality not in QUALITIES:
         raise HTTPException(400, "Qualité invalide")
     dest = safe_path(req.path)
@@ -191,8 +227,7 @@ async def start_download(req: DownloadReq):
 def public(job: dict, full=False) -> dict:
     d = {k: v for k, v in job.items() if k not in ("proc", "log")}
     d["last"] = job["log"][-1] if job["log"] else ""
-    if full:
-        d["log"] = job["log"][-150:]
+    d["log"] = job["log"][-(150 if full else 40):]
     return d
 
 

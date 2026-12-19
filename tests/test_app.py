@@ -82,3 +82,26 @@ def test_facebookuid_patch_is_idempotent(tmp_path):
         assert r.returncode == 0, r.stderr
     src = (pkg / "auth.py").read_text()
     assert src.count("| None = None") == 1 and re.search(r"facebookUid: int \| None = None\n", src)
+
+
+def test_normalize_resource():
+    from app.main import normalize_resource as n
+    assert n("https://tidal.com/album/dandelion/513584742") == "album/513584742"
+    assert n("https://tidal.com/browse/album/35723170?u") == "album/35723170"
+    assert n("https://listen.tidal.com/track/12345") == "track/12345"
+    assert n("album/35723170/track/35723175") == "album/35723170"
+    assert n("https://tidal.com/playlist/36ea71a8-445e-41a4-82ab-6628c581535d") == "playlist/36ea71a8-445e-41a4-82ab-6628c581535d"
+    assert n("album/1; id") == "album/1"  # tout le reste est écarté : seul type/id sort
+    for bad in ("https://evil.com/album/1", "album/abc", "$(id)", "ftp://tidal.com/album/1"):
+        try:
+            n(bad)
+        except ValueError:
+            continue
+        raise AssertionError(bad)
+
+
+def test_slug_url_is_passed_to_tiddl_as_type_id(client):
+    login(client)
+    jid = client.post("/api/downloads", json={"urls": ["https://tidal.com/album/dandelion/513584742"]}).json()["id"]
+    job = wait_for(lambda: (j := client.get(f"/api/downloads/{jid}").json())["status"] != "running" and j)
+    assert job["urls"] == ["album/513584742"] and "url album/513584742" in job["log"][0]

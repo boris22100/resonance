@@ -93,7 +93,7 @@ async function refreshJobs(){
     <span class="pill ${j.status==='done'?'ok':j.status==='failed'?'err':''}">${j.status}</span>
     <span class="mut">${esc(j.quality)} → ${esc(j.path)}</span>
     ${j.status==='running'?`<button class="ghost" onclick="cancel('${j.id}')">Annuler</button>`:''}
-    <pre aria-label="Dernière ligne de log">${esc(j.last||'…')}</pre></div>`).join('');
+    <pre aria-label="Journal du téléchargement">${esc((j.log||[]).slice(j.status==='failed'?-25:-6).join('\n')||'…')}</pre></div>`).join('');
 }
 async function cancel(id){await api(`/api/downloads/${id}/cancel`,{method:'POST'});refreshJobs()}
 
