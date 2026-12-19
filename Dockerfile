@@ -9,12 +9,18 @@ ENV PYTHONUNBUFFERED=1 \
     TIDDL_PATH=/config \
     MUSIC_ROOT=/music
 
+# `upgrade` : récupère les correctifs de sécurité Debian publiés depuis la construction de l'image de base
 RUN apt-get update \
+ && apt-get -y upgrade \
  && apt-get install -y --no-install-recommends ffmpeg \
  && rm -rf /var/lib/apt/lists/*
 
+# pip est désinstallé dans la même couche : inutile à l'exécution, et il embarque
+# des copies vendorisées (urllib3, msgpack, setuptools) que ni nous ni Dependabot ne pouvons mettre à jour
 COPY requirements.txt /tmp/requirements.txt
-RUN pip install -r /tmp/requirements.txt
+RUN pip install -r /tmp/requirements.txt \
+ && pip uninstall -y pip \
+ && rm -rf /root/.cache
 
 # Garde-fou "piège facebookUid" : idempotent, sans effet sur tiddl 3.x (déjà Optional)
 COPY patch_facebookuid.py /tmp/patch_facebookuid.py
