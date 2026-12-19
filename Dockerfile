@@ -1,5 +1,5 @@
 # tiddl 3.x exige Python >= 3.13 (sur 3.12, pip retombe silencieusement sur tiddl 2.8.0)
-FROM python:3.13-slim
+FROM python:3.15-slim
 
 ARG PUID=1000
 ARG PGID=1000
