@@ -21,16 +21,39 @@ button.ghost{background:transparent;color:var(--fg);border:1px solid var(--line)
 :focus-visible{outline:3px solid var(--acc);outline-offset:2px}
 pre{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px;max-height:200px;overflow:auto;font-size:12px;white-space:pre-wrap;margin:8px 0 0}
 a{color:var(--acc)}.job{border-top:1px solid var(--line);padding:10px 0}.job:first-child{border:0}
+.help{color:var(--mut);font-size:13px;margin:12px 0}.help summary{cursor:pointer;color:var(--acc)}.help li{margin:4px 0}
 </style>
 </head>
 <body><main>
 <h1>Reso<span>nance</span></h1>
-<p class="sub">Interface web pour <a href="https://github.com/oskvr37/tiddl" target="_blank" rel="noopener">tiddl</a>. Abonnement Tidal requis, usage personnel.</p>
+<p class="sub">Interface web pour <a href="https://github.com/oskvr37/tiddl" target="_blank" rel="noopener">tiddl</a> et <a href="https://github.com/Sei969/qobuz-dl" target="_blank" rel="noopener">qobuz-dl Ultimate</a>. Abonnement requis, usage personnel.</p>
 
-<section class="card" id="auth"><h2>1. Connexion Tidal</h2><div id="authBody" class="mut" aria-live="polite">Chargement…</div></section>
+<section class="card"><label for="provider">Service</label><select id="provider">
+  <option value="tidal">Tidal</option><option value="qobuz">Qobuz</option>
+</select></section>
+
+<section class="card" id="auth"><h2 id="authTitle">1. Connexion Tidal</h2>
+  <div id="tidalAuth"><div id="authBody" class="mut" aria-live="polite">Chargement…</div></div>
+  <div id="qobuzAuth" hidden>
+    <div id="qobuzStatus" class="mut" aria-live="polite"></div>
+    <form id="qobuzForm">
+      <label for="qobuzEmail">Adresse e-mail Qobuz</label>
+      <input id="qobuzEmail" type="email" autocomplete="username" required maxlength="254">
+      <label for="qobuzToken">Jeton d'authentification Qobuz</label>
+      <input id="qobuzToken" type="password" autocomplete="off" required minlength="61" maxlength="4096">
+      <details class="help"><summary>Où trouver le jeton ?</summary>
+        <ol><li>Connectez-vous à <a href="https://play.qobuz.com" target="_blank" rel="noopener">play.qobuz.com</a>.</li>
+        <li>Ouvrez les outils développeur avec F12, puis « Application » ou « Stockage ».</li>
+        <li>Dans « Local Storage » → « https://play.qobuz.com », ouvrez <code>localuser</code> et copiez la valeur de <code>token</code>.</li></ol>
+        <p>Ne partagez jamais ce jeton. Resonance le conserve dans son volume Docker local.</p>
+      </details>
+      <p><button id="qobuzLogin" type="submit">Connecter Qobuz</button> <span id="qobuzMsg" class="err" role="alert"></span></p>
+    </form>
+  </div>
+</section>
 
 <section class="card"><h2>2. Téléchargement</h2>
-  <label for="urls">Liens Tidal (un par ligne) ou <code>album/12345</code></label>
+  <label for="urls" id="urlsLabel">Liens Tidal (un par ligne) ou <code>album/12345</code></label>
   <textarea id="urls" placeholder="https://tidal.com/album/35723170"></textarea>
   <div class="row">
     <div><label for="quality">Qualité</label><select id="quality">
@@ -52,10 +75,23 @@ a{color:var(--acc)}.job{border-top:1px solid var(--line);padding:10px 0}.job:fir
 const $=s=>document.querySelector(s);
 const api=(u,o={})=>fetch(u,{headers:{'Content-Type':'application/json'},...o}).then(async r=>{const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.detail||r.statusText);return d});
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-let logged=false,cwd='';
+let logged=false,cwd='',provider='tidal';
+const providerNames={tidal:'Tidal',qobuz:'Qobuz'};
+const qualityOptions={
+  tidal:[['max',"MAX : FLAC jusqu'à 24-bit/192 kHz"],['high','HIGH : FLAC 16-bit/44,1 kHz'],['normal','NORMAL : AAC 320 kbps'],['low','LOW : AAC 96 kbps']],
+  qobuz:[['27',"MAX : FLAC jusqu'à 24-bit/192 kHz"],['7','HI-RES : FLAC 24-bit/96 kHz'],['6','LOSSLESS : FLAC 16-bit/44,1 kHz'],['5','MP3 : 320 kbps']]
+};
 
-async function refreshAuth(){
-  const a=await api('/api/auth');logged=a.logged_in;let h='';
+function updateProvider(){
+  $('#authTitle').textContent=`1. Connexion ${providerNames[provider]}`;
+  $('#tidalAuth').hidden=provider!=='tidal';$('#qobuzAuth').hidden=provider!=='qobuz';
+  $('#urlsLabel').textContent=provider==='tidal'?'Liens Tidal (un par ligne) ou album/12345':'Liens Qobuz (un par ligne) ou album/identifiant';
+  $('#urls').placeholder=provider==='tidal'?'https://tidal.com/album/35723170':'https://play.qobuz.com/album/qxjbxh1dc3xyb';
+  $('#quality').innerHTML=qualityOptions[provider].map(([v,label])=>`<option value="${v}">${label}</option>`).join('');
+  $('#msg').textContent='';$('#qobuzMsg').textContent='';
+}
+function renderTidal(a){
+  let h='';
   if(a.logged_in){
     h=`<span class="pill ok">Connecté</span> <span class="mut">utilisateur ${esc(a.user_id||'?')} · ${esc(a.country||'')}${a.expired?' · jeton expiré (refresh auto à la prochaine commande)':''}</span>
        <p><button class="ghost" onclick="logout()">Se déconnecter</button></p>`;
@@ -65,11 +101,26 @@ async function refreshAuth(){
   }else if(a.login.status==='starting'){h='<p class="mut">Demande d\'un code à Tidal…</p>';}
   else{h=`<span class="pill err">Non connecté</span> ${a.login.status==='failed'?'<span class="err"> Échec ou délai dépassé.</span>':''}
        <p><button onclick="login()">Se connecter à Tidal</button></p>`;}
-  $('#authBody').innerHTML=h;$('#go').disabled=!logged;
+  $('#authBody').innerHTML=h;
+}
+function renderQobuz(a){
+  $('#qobuzStatus').innerHTML=a.logged_in?`<span class="pill ok">Connecté</span> <span class="mut">${esc(a.user_id||'?')}</span><p><button type="button" class="ghost" onclick="logout()">Se déconnecter</button></p>`:'<span class="pill err">Non connecté</span>';
+  $('#qobuzForm').hidden=a.logged_in;
+}
+async function refreshAuth(){
+  const p=provider,a=await api('/api/auth?provider='+p);if(p!==provider)return;
+  logged=a.logged_in;if(p==='tidal')renderTidal(a);else renderQobuz(a);$('#go').disabled=!logged;
 }
 async function login(){await api('/api/auth/login',{method:'POST'});poll()}
-async function logout(){await api('/api/auth/logout',{method:'POST'});refreshAuth()}
-async function poll(){await refreshAuth();if(!logged)setTimeout(()=>{if(!logged)poll()},2000)}
+async function logout(){await api(provider==='qobuz'?'/api/auth/qobuz/logout':'/api/auth/logout',{method:'POST'});refreshAuth()}
+async function poll(){const p=provider;await refreshAuth();if(p===provider&&!logged)setTimeout(()=>{if(provider===p&&!logged)poll()},2000)}
+$('#provider').onchange=()=>{provider=$('#provider').value;logged=false;$('#go').disabled=true;updateProvider();refreshAuth()};
+$('#qobuzForm').onsubmit=async e=>{
+  e.preventDefault();const button=$('#qobuzLogin');button.disabled=true;$('#qobuzMsg').textContent='Configuration en cours…';
+  try{await api('/api/auth/qobuz/login',{method:'POST',body:JSON.stringify({email:$('#qobuzEmail').value,token:$('#qobuzToken').value})});$('#qobuzMsg').textContent='';await refreshAuth()}
+  catch(err){$('#qobuzMsg').textContent=err.message}
+  finally{$('#qobuzToken').value='';button.disabled=false}
+};
 
 async function loadDirs(p){
   const d=await api('/api/fs?path='+encodeURIComponent(p));cwd=d.path;$('#dest').value='/'+d.path;
@@ -84,12 +135,13 @@ $('#newDir').onclick=async()=>{const n=prompt('Nom du nouveau dossier');if(!n)re
 $('#go').onclick=async()=>{
   $('#msg').textContent='';
   try{await api('/api/downloads',{method:'POST',body:JSON.stringify({
-    urls:$('#urls').value.split('\n'),quality:$('#quality').value,path:cwd,threads:+$('#threads').value})});
+    provider,urls:$('#urls').value.split('\n'),quality:$('#quality').value,path:cwd,threads:+$('#threads').value})});
     $('#urls').value='';refreshJobs()}catch(e){$('#msg').textContent=e.message}};
 
 async function refreshJobs(){
   const js=await api('/api/downloads');if(!js.length)return;
   $('#jobs').innerHTML=js.map(j=>`<div class="job"><b>${esc(j.urls.join(', '))}</b>
+    <span class="pill">${esc(providerNames[j.provider]||j.provider||'Tidal')}</span>
     <span class="pill ${j.status==='done'?'ok':j.status==='failed'?'err':''}">${j.status}</span>
     <span class="mut">${esc(j.quality)} → ${esc(j.path)}</span>
     ${j.status==='running'?`<button class="ghost" onclick="cancel('${j.id}')">Annuler</button>`:''}
@@ -97,5 +149,5 @@ async function refreshJobs(){
 }
 async function cancel(id){await api(`/api/downloads/${id}/cancel`,{method:'POST'});refreshJobs()}
 
-refreshAuth();loadDirs('');refreshJobs();setInterval(refreshJobs,2000);setInterval(()=>{if(!logged)refreshAuth()},5000);
+updateProvider();refreshAuth();loadDirs('');refreshJobs();setInterval(refreshJobs,2000);setInterval(()=>{if(!logged)refreshAuth()},5000);
 </script></body></html>

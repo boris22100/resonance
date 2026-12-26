@@ -1,32 +1,45 @@
-"""Resonance : petite interface web autour du CLI `tiddl` (on pilote le CLI, pas ses internes)."""
+"""Resonance : interface web autour des CLI `tiddl` et `qobuz-dl`."""
 import asyncio
+import configparser
 import json
 import os
 import re
+import shutil
+import tempfile
 import time
 import uuid
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlparse
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 MUSIC_ROOT = Path(os.environ.get("MUSIC_ROOT", "/music")).resolve()
 TIDDL_PATH = Path(os.environ.get("TIDDL_PATH", "/config"))
+QOBUZ_PATH = Path(os.environ.get("QOBUZ_PATH", "/config"))
 AUTH_FILE = TIDDL_PATH / "auth.json"
+QOBUZ_CONFIG_FILE = QOBUZ_PATH / "qobuz-dl" / "config.ini"
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 LOGIN_URL = re.compile(r"https?://[^\s'\"]*tidal\.com[^\s'\"]*")
 BOX = " │┃╭╮╰╯┏┓┗┛─━┌┐└┘├┤┬┴┼"  # bordures des panneaux d'erreur rich
 RES_TYPES = ("track", "video", "album", "playlist", "artist", "mix")
 DIGIT_TYPES = {"track", "video", "album", "artist"}
 TIDAL_HOSTS = {"tidal.com", "www.tidal.com", "listen.tidal.com", "link.tidal.com"}
-QUALITIES = {"low", "normal", "high", "max"}
+QOBUZ_HOSTS = {"qobuz.com", "www.qobuz.com", "open.qobuz.com", "play.qobuz.com"}
+QOBUZ_RES_TYPES = ("track", "album", "artist", "playlist", "label")
+QUALITIES = {
+    "tidal": {"low", "normal", "high", "max"},
+    "qobuz": {"5", "6", "7", "27"},
+}
+Provider = Literal["tidal", "qobuz"]
 
 app = FastAPI(title="Resonance")
 login_state: dict = {"proc": None, "url": None, "status": "idle", "log": []}
 jobs: dict[str, dict] = {}
+qobuz_login_running = False
 
 
 def safe_path(rel: str) -> Path:
@@ -42,7 +55,7 @@ def clean(line: str) -> str:
 
 
 def clean_job_line(line: str) -> str:
-    """Nettoie une ligne de sortie tiddl : ANSI, retours chariot et bordures de panneaux rich."""
+    """Nettoie une ligne de sortie des CLI : ANSI, retours chariot et bordures rich."""
     return clean(line).strip(BOX)
 
 
@@ -70,6 +83,32 @@ def normalize_resource(raw: str) -> str:
     raise ValueError("type ou identifiant introuvable")
 
 
+def normalize_qobuz_resource(raw: str) -> str:
+    raw = raw.strip()
+    parsed = urlparse(raw)
+    if parsed.params:
+        raise ValueError("paramètres de chemin non reconnus")
+    segs = [x for x in parsed.path.split("/") if x]
+    if not parsed.scheme and not parsed.netloc:
+        if (len(segs) == 2 and segs[0] in QOBUZ_RES_TYPES
+                and re.fullmatch(r"[A-Za-z0-9_-]+", segs[1])):
+            return f"https://play.qobuz.com/{segs[0]}/{segs[1]}"
+        raise ValueError("type ou identifiant introuvable")
+    if (parsed.scheme not in ("http", "https") or parsed.hostname not in QOBUZ_HOSTS):
+        raise ValueError("hôte non reconnu")
+    for i, seg in enumerate(segs):
+        if seg not in QOBUZ_RES_TYPES:
+            continue
+        rest = segs[i + 1:]
+        allowed_lengths = (1, 2) if parsed.hostname in ("qobuz.com", "www.qobuz.com") else (1,)
+        if len(rest) not in allowed_lengths:
+            continue
+        rid = rest[-1]
+        if re.fullmatch(r"[A-Za-z0-9_-]+", rid):
+            return f"https://play.qobuz.com/{seg}/{rid}"
+    raise ValueError("type ou identifiant introuvable")
+
+
 # ---------- Auth ----------
 def auth_info() -> dict:
     try:
@@ -85,6 +124,37 @@ def auth_info() -> dict:
         "expires_at": d.get("expires_at"),
         "expired": bool(d.get("expires_at") and d["expires_at"] < time.time()),
     }
+
+
+def qobuz_credentials(path: Path = QOBUZ_CONFIG_FILE) -> tuple[str, str]:
+    config = configparser.ConfigParser(interpolation=None)
+    try:
+        with path.open(encoding="utf-8") as f:
+            config.read_file(f)
+        section = "qobuz" if config.has_section("qobuz") else "DEFAULT"
+        return (
+            config.get(section, "email", fallback=""),
+            config.get(section, "auth_token", fallback=""),
+        )
+    except (OSError, configparser.Error):
+        return "", ""
+
+
+def qobuz_auth_info() -> dict:
+    email, token = qobuz_credentials()
+    if not token:
+        return {"logged_in": False}
+    return {
+        "logged_in": True,
+        "user_id": email,
+        "country": "",
+        "expires_at": None,
+        "expired": False,
+    }
+
+
+def provider_auth_info(provider: Provider) -> dict:
+    return qobuz_auth_info() if provider == "qobuz" else auth_info()
 
 
 async def run_login(proc: asyncio.subprocess.Process):
@@ -108,8 +178,18 @@ def health():
 
 
 @app.get("/api/auth")
-def auth_status():
-    return {**auth_info(), "login": {k: login_state[k] for k in ("url", "status", "log")}}
+def auth_status(provider: Provider = "tidal"):
+    if provider == "qobuz":
+        return {
+            **qobuz_auth_info(),
+            "provider": provider,
+            "login": {"url": None, "status": "idle", "log": []},
+        }
+    return {
+        **auth_info(),
+        "provider": provider,
+        "login": {k: login_state[k] for k in ("url", "status", "log")},
+    }
 
 
 @app.post("/api/auth/login")
@@ -142,6 +222,81 @@ async def auth_logout():
     return auth_info()
 
 
+@app.post("/api/auth/qobuz/login")
+async def qobuz_login(request: Request):
+    global qobuz_login_running
+    try:
+        body = await request.json()
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        raise HTTPException(400, "Requête Qobuz invalide")
+    if not isinstance(body, dict):
+        raise HTTPException(400, "Requête Qobuz invalide")
+    email, token = body.get("email"), body.get("token")
+    if not isinstance(email, str) or not isinstance(token, str):
+        raise HTTPException(400, "Identifiants Qobuz invalides")
+    email, token = email.strip(), token.strip()
+    if len(email) > 254 or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+        raise HTTPException(400, "Adresse e-mail Qobuz invalide")
+    if not 60 < len(token) <= 4096 or any(c.isspace() for c in token):
+        raise HTTPException(400, "Jeton Qobuz invalide")
+    if qobuz_login_running:
+        raise HTTPException(409, "Configuration Qobuz déjà en cours")
+    qobuz_login_running = True
+    temp_dir = None
+    proc = None
+    try:
+        QOBUZ_PATH.mkdir(parents=True, exist_ok=True)
+        temp_dir = Path(tempfile.mkdtemp(prefix=".qobuz-login-", dir=QOBUZ_PATH))
+        proc = await asyncio.create_subprocess_exec(
+            "qobuz-dl", "-r",
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            env={**os.environ, "CONFIG_DIR": str(temp_dir), "NO_COLOR": "1"},
+        )
+        answers = "\n".join((email, token, "yes", "no", str(MUSIC_ROOT), "", "27")) + "\n"
+        try:
+            await asyncio.wait_for(proc.communicate(answers.encode()), timeout=60)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+            raise HTTPException(504, "Délai dépassé pendant la configuration Qobuz")
+        generated = temp_dir / "qobuz-dl" / "config.ini"
+        if proc.returncode != 0 or not generated.is_file():
+            raise HTTPException(400, "Configuration Qobuz impossible ; vérifiez le client et réessayez")
+        if qobuz_credentials(generated) != (email, token):
+            raise HTTPException(400, "Configuration Qobuz invalide")
+        QOBUZ_CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(generated, QOBUZ_CONFIG_FILE)
+        QOBUZ_CONFIG_FILE.chmod(0o600)
+        return qobuz_auth_info()
+    except HTTPException:
+        raise
+    except OSError:
+        raise HTTPException(500, "Client Qobuz indisponible")
+    finally:
+        if proc is not None and proc.returncode is None:
+            try:
+                proc.kill()
+                await proc.wait()
+            except OSError:
+                pass
+        qobuz_login_running = False
+        if temp_dir is not None:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+@app.post("/api/auth/qobuz/logout")
+def qobuz_logout():
+    if qobuz_login_running:
+        raise HTTPException(409, "Configuration Qobuz déjà en cours")
+    try:
+        QOBUZ_CONFIG_FILE.unlink()
+    except FileNotFoundError:
+        pass
+    return qobuz_auth_info()
+
+
 # ---------- Explorateur de dossiers (borné à /music) ----------
 class Mkdir(BaseModel):
     path: str
@@ -171,15 +326,17 @@ def fs_mkdir(body: Mkdir):
 # ---------- Téléchargements ----------
 class DownloadReq(BaseModel):
     urls: list[str]
-    quality: str = "max"
+    provider: Provider = "tidal"
+    quality: str | None = None
     path: str = ""
     threads: int = 2
 
 
-async def run_job(job: dict, cmd: list[str]):
+async def run_job(job: dict, cmd: list[str], extra_env: dict | None = None):
+    secret = qobuz_credentials()[1] if job.get("provider") == "qobuz" else ""
     proc = await asyncio.create_subprocess_exec(
         *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-        env={**os.environ, "NO_COLOR": "1", "COLUMNS": "160"},
+        env={**os.environ, **(extra_env or {}), "NO_COLOR": "1", "COLUMNS": "160"},
     )
     job["proc"] = proc
     assert proc.stdout
@@ -187,6 +344,8 @@ async def run_job(job: dict, cmd: list[str]):
         # rich réécrit la barre de progression avec des \r : on garde le dernier segment
         for seg in raw.decode(errors="replace").split("\r"):
             line = clean_job_line(seg)
+            if secret:
+                line = line.replace(secret, "***")
             if line:
                 job["log"].append(line)
                 print(f"[job {job['id']}] {line}", flush=True)  # visible dans `docker compose logs`
@@ -198,29 +357,40 @@ async def run_job(job: dict, cmd: list[str]):
 
 @app.post("/api/downloads")
 async def start_download(req: DownloadReq):
-    if not auth_info()["logged_in"]:
-        raise HTTPException(401, "Non connecté à Tidal")
+    provider = req.provider
+    service = "Qobuz" if provider == "qobuz" else "Tidal"
+    if not provider_auth_info(provider)["logged_in"]:
+        raise HTTPException(401, f"Non connecté à {service}")
     raw_urls = [u.strip() for u in req.urls if u.strip()]
     if not raw_urls:
         raise HTTPException(400, "Aucune URL")
+    normalize = normalize_qobuz_resource if provider == "qobuz" else normalize_resource
     urls = []
     for u in raw_urls:
         try:
-            r = normalize_resource(u)
+            r = normalize(u)
         except ValueError:
-            raise HTTPException(400, f"URL Tidal non reconnue : {u[:120]}")
+            raise HTTPException(400, f"URL {service} non reconnue : {u[:120]}")
         if r not in urls:
             urls.append(r)
-    if req.quality not in QUALITIES:
+    quality = req.quality or ("27" if provider == "qobuz" else "max")
+    if quality not in QUALITIES[provider]:
         raise HTTPException(400, "Qualité invalide")
     dest = safe_path(req.path)
     dest.mkdir(parents=True, exist_ok=True)
     threads = max(1, min(req.threads, 4))
-    cmd = ["tiddl", "download", "-p", str(dest), "-q", req.quality, "-t", str(threads), "url", *urls]
-    job = {"id": uuid.uuid4().hex[:8], "urls": urls, "quality": req.quality,
+    if provider == "qobuz":
+        cmd = ["qobuz-dl", "dl", "-d", str(dest), "-q", quality,
+               "--max-workers", str(threads), *urls]
+        extra_env = {"CONFIG_DIR": str(QOBUZ_PATH)}
+    else:
+        cmd = ["tiddl", "download", "-p", str(dest), "-q", quality,
+               "-t", str(threads), "url", *urls]
+        extra_env = None
+    job = {"id": uuid.uuid4().hex[:8], "provider": provider, "urls": urls, "quality": quality,
            "path": req.path or "/", "status": "running", "log": [], "started": time.time()}
     jobs[job["id"]] = job
-    asyncio.create_task(run_job(job, cmd))
+    asyncio.create_task(run_job(job, cmd, extra_env))
     return {"id": job["id"]}
 
 

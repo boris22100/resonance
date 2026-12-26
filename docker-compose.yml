@@ -9,12 +9,12 @@ services:
     platform: linux/amd64
     restart: unless-stopped
     ports:
-      # Local uniquement : l'interface a accès à votre session Tidal.
+      # Local uniquement : l'interface a accès à vos sessions Tidal et Qobuz.
       - "127.0.0.1:${PORT:-8080}:8080"
     volumes:
-      # Dossier de l'hôte où atterrissent les fichiers (Windows : D:/Musique/Tidal)
+      # Dossier de l'hôte où atterrissent les fichiers (Windows : D:/Musique)
       - "${MUSIC_DIR:-./music}:/music"
-      # Jeton Tidal + config tiddl (survit aux rebuilds)
+      # Jetons et configurations tiddl/qobuz-dl (survivent aux rebuilds)
       - resonance-config:/config
 
 volumes:
