@@ -13,6 +13,14 @@ def login(c):
     return url
 
 
+def qobuz_login(c, email="listener@example.com"):
+    token = "x" * 61
+    r = c.post("/api/auth/qobuz/login", json={"email": email, "token": token})
+    assert r.status_code == 200, r.text
+    assert token not in r.text
+    return token
+
+
 def test_health(client):
     assert client.get("/api/health").json() == {"ok": True}
 
@@ -105,3 +113,94 @@ def test_slug_url_is_passed_to_tiddl_as_type_id(client):
     jid = client.post("/api/downloads", json={"urls": ["https://tidal.com/album/dandelion/513584742"]}).json()["id"]
     job = wait_for(lambda: (j := client.get(f"/api/downloads/{jid}").json())["status"] != "running" and j)
     assert job["urls"] == ["album/513584742"] and "url album/513584742" in job["log"][0]
+
+
+def test_qobuz_login_logout(client):
+    assert client.get("/api/auth", params={"provider": "qobuz"}).json()["logged_in"] is False
+    token = qobuz_login(client)
+    r = client.get("/api/auth", params={"provider": "qobuz"})
+    assert r.json()["logged_in"] is True and r.json()["user_id"] == "listener@example.com"
+    assert token not in r.text
+    assert client.qobuz_config.stat().st_mode & 0o777 == 0o600
+    assert client.post("/api/auth/qobuz/logout").json()["logged_in"] is False
+    assert not client.qobuz_config.exists()
+
+
+def test_qobuz_login_rejects_bad_credentials(client):
+    for body in (
+        {"email": "bad", "token": "x" * 61},
+        {"email": "listener@example.com", "token": "short"},
+    ):
+        assert client.post("/api/auth/qobuz/login", json=body).status_code == 400
+    token = "y" * 61
+    r = client.post("/api/auth/qobuz/login", json={"email": "fail@example.com", "token": token})
+    assert r.status_code == 400 and token not in r.text and "configuration refused" not in r.text
+    secret = "z" * 61
+    r = client.post("/api/auth/qobuz/login", json={"email": "listener@example.com", "token": [secret]})
+    assert r.status_code == 400 and secret not in r.text
+    assert not client.qobuz_config.exists()
+
+
+def test_provider_auth_is_independent(client):
+    login(client)
+    r = client.post("/api/downloads", json={
+        "provider": "qobuz", "urls": ["album/abc123"], "quality": "27",
+    })
+    assert r.status_code == 401
+    qobuz_login(client)
+    assert client.get("/api/auth").json()["logged_in"] is True
+    assert client.get("/api/auth", params={"provider": "qobuz"}).json()["logged_in"] is True
+    client.post("/api/auth/logout")
+    assert client.get("/api/auth", params={"provider": "qobuz"}).json()["logged_in"] is True
+
+
+def test_qobuz_download_validation(client):
+    qobuz_login(client)
+    for bad in (
+        "https://evil.com/album/1", "album/1; rm -rf /", "$(id)",
+        "ftp://play.qobuz.com/album/1", "https://play.qobuz.com/album/id/extra",
+    ):
+        r = client.post("/api/downloads", json={"provider": "qobuz", "urls": [bad]})
+        assert r.status_code == 400
+    base = {"provider": "qobuz", "urls": ["album/abc123"]}
+    assert client.post("/api/downloads", json={**base, "quality": "max"}).status_code == 400
+    assert client.post("/api/downloads", json={**base, "path": "../.."}).status_code == 400
+    assert client.post("/api/downloads", json={**base, "provider": "deezer"}).status_code == 422
+
+
+def test_normalize_qobuz_resource():
+    from app.main import normalize_qobuz_resource as n
+    assert n("https://www.qobuz.com/us-en/album/rumours-fleetwood-mac/0603497941032") == "https://play.qobuz.com/album/0603497941032"
+    assert n("https://open.qobuz.com/album/0603497941032") == "https://play.qobuz.com/album/0603497941032"
+    assert n("https://play.qobuz.com/playlist/5388296") == "https://play.qobuz.com/playlist/5388296"
+    assert n("album/abc123") == "https://play.qobuz.com/album/abc123"
+    for bad in ("https://evil.com/album/1", "album/1; id", "$(id)", "ftp://play.qobuz.com/album/1"):
+        try:
+            n(bad)
+        except ValueError:
+            continue
+        raise AssertionError(bad)
+
+
+def test_qobuz_download_runs_with_expected_args(client):
+    qobuz_login(client)
+    jid = client.post("/api/downloads", json={
+        "provider": "qobuz",
+        "urls": [
+            "https://www.qobuz.com/us-en/album/rumours-fleetwood-mac/0603497941032",
+            "https://play.qobuz.com/playlist/5388296",
+        ],
+        "quality": "27", "path": "Jazz", "threads": 99,
+    }).json()["id"]
+    job = wait_for(lambda: (j := client.get(f"/api/downloads/{jid}").json())["status"] != "running" and j)
+    assert job["status"] == "done" and job["provider"] == "qobuz"
+    assert job["urls"] == [
+        "https://play.qobuz.com/album/0603497941032",
+        "https://play.qobuz.com/playlist/5388296",
+    ]
+    args = job["log"][0]
+    assert "QOBUZ ARGS:" in args and "-q 27" in args and "--max-workers 4" in args
+    assert f"-d {client.music}/Jazz" in args and (client.music / "Jazz").is_dir()
+    assert "100%" in job["log"]
+    assert "x" * 61 not in "\n".join(job["log"])
+    assert any("token output: ***" in line for line in job["log"])

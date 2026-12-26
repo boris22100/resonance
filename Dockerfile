@@ -7,6 +7,7 @@ ARG PGID=1000
 ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     TIDDL_PATH=/config \
+    QOBUZ_PATH=/config \
     MUSIC_ROOT=/music
 
 # `upgrade` : récupère les correctifs de sécurité Debian publiés depuis la construction de l'image de base
@@ -25,7 +26,8 @@ RUN pip install -r /tmp/requirements.txt \
 # Garde-fou "piège facebookUid" : idempotent, sans effet sur tiddl 3.x (déjà Optional)
 COPY patch_facebookuid.py /tmp/patch_facebookuid.py
 RUN python /tmp/patch_facebookuid.py && rm /tmp/patch_facebookuid.py \
- && tiddl --help >/dev/null
+ && tiddl --help >/dev/null \
+ && python -c "import qobuz_dl; assert qobuz_dl.__version__ == '2.7.4'"
 
 RUN groupadd -g ${PGID} resonance \
  && useradd -u ${PUID} -g ${PGID} -m resonance \
