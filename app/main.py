@@ -17,6 +17,9 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from app.playlist_import import PlaylistImportError, import_playlist as run_playlist_import
+from app.playlist_sources import SourceError, SourceRef, parse_source_url
+
 MUSIC_ROOT = Path(os.environ.get("MUSIC_ROOT", "/music")).resolve()
 TIDDL_PATH = Path(os.environ.get("TIDDL_PATH", "/config"))
 QOBUZ_PATH = Path(os.environ.get("QOBUZ_PATH", "/config"))
@@ -39,6 +42,7 @@ Provider = Literal["tidal", "qobuz"]
 app = FastAPI(title="Resonance")
 login_state: dict = {"proc": None, "url": None, "status": "idle", "log": []}
 jobs: dict[str, dict] = {}
+import_jobs: dict[str, dict] = {}
 qobuz_login_running = False
 
 
@@ -126,7 +130,7 @@ def auth_info() -> dict:
     }
 
 
-def qobuz_credentials(path: Path = QOBUZ_CONFIG_FILE) -> tuple[str, str]:
+def qobuz_settings(path: Path = QOBUZ_CONFIG_FILE) -> tuple[str, str, str]:
     config = configparser.ConfigParser(interpolation=None)
     try:
         with path.open(encoding="utf-8") as f:
@@ -135,14 +139,20 @@ def qobuz_credentials(path: Path = QOBUZ_CONFIG_FILE) -> tuple[str, str]:
         return (
             config.get(section, "email", fallback=""),
             config.get(section, "auth_token", fallback=""),
+            config.get(section, "app_id", fallback=""),
         )
     except (OSError, configparser.Error):
-        return "", ""
+        return "", "", ""
+
+
+def qobuz_credentials(path: Path = QOBUZ_CONFIG_FILE) -> tuple[str, str]:
+    email, token, _ = qobuz_settings(path)
+    return email, token
 
 
 def qobuz_auth_info() -> dict:
-    email, token = qobuz_credentials()
-    if not token:
+    email, token, app_id = qobuz_settings()
+    if not token or not app_id:
         return {"logged_in": False}
     return {
         "logged_in": True,
@@ -332,6 +342,12 @@ class DownloadReq(BaseModel):
     threads: int = 2
 
 
+class PlaylistImportReq(BaseModel):
+    url: str
+    provider: Provider
+    name: str | None = None
+
+
 async def run_job(job: dict, cmd: list[str], extra_env: dict | None = None):
     secret = qobuz_credentials()[1] if job.get("provider") == "qobuz" else ""
     proc = await asyncio.create_subprocess_exec(
@@ -353,6 +369,38 @@ async def run_job(job: dict, cmd: list[str], extra_env: dict | None = None):
     code = await proc.wait()
     job["status"] = "cancelled" if job["status"] == "cancelling" else ("done" if code == 0 else "failed")
     job["finished"] = time.time()
+
+
+async def run_import_job(job: dict, ref: SourceRef, requested_name: str | None):
+    def progress(message: str):
+        line = clean(message)
+        if not line:
+            return
+        job["log"].append(line)
+        job["log"] = job["log"][-400:]
+        print(f"[import {job['id']}] {line}", flush=True)
+
+    try:
+        result = await asyncio.to_thread(
+            run_playlist_import,
+            ref,
+            job["provider"],
+            requested_name,
+            AUTH_FILE,
+            QOBUZ_CONFIG_FILE,
+            progress,
+        )
+        job["result"] = result
+        job["status"] = "done"
+    except PlaylistImportError as exc:
+        job["result"] = exc.result
+        job["status"] = "failed"
+        progress(str(exc))
+    except Exception as exc:
+        job["status"] = "failed"
+        progress(f"Erreur inattendue ({type(exc).__name__})")
+    finally:
+        job["finished"] = time.time()
 
 
 @app.post("/api/downloads")
@@ -422,6 +470,46 @@ def cancel_job(jid: str):
         j["status"] = "cancelling"
         j["proc"].terminate()
     return public(j)
+
+
+@app.post("/api/playlists/import")
+async def start_playlist_import(req: PlaylistImportReq):
+    service = "Qobuz" if req.provider == "qobuz" else "Tidal"
+    if not provider_auth_info(req.provider)["logged_in"]:
+        raise HTTPException(401, f"Non connecté à {service}")
+    if len(req.url) > 2048:
+        raise HTTPException(400, "URL trop longue")
+    if req.name and (len(req.name) > 100 or re.search(r"[\x00-\x1f\x7f]", req.name)):
+        raise HTTPException(400, "Nom de playlist invalide")
+    try:
+        ref = parse_source_url(req.url)
+    except SourceError as exc:
+        raise HTTPException(400, str(exc)) from None
+    job = {
+        "id": uuid.uuid4().hex[:8],
+        "provider": req.provider,
+        "source": ref.kind,
+        "url": ref.url,
+        "name": req.name or "",
+        "status": "running",
+        "log": [],
+        "started": time.time(),
+    }
+    import_jobs[job["id"]] = job
+    asyncio.create_task(run_import_job(job, ref, req.name))
+    return {"id": job["id"]}
+
+
+@app.get("/api/playlists/imports")
+def list_playlist_imports():
+    return [public(job) for job in sorted(import_jobs.values(), key=lambda job: -job["started"])]
+
+
+@app.get("/api/playlists/imports/{jid}")
+def get_playlist_import(jid: str):
+    if jid not in import_jobs:
+        raise HTTPException(404)
+    return public(import_jobs[jid], full=True)
 
 
 @app.get("/")

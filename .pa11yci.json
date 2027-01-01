@@ -5,5 +5,8 @@
     "wait": 1000,
     "chromeLaunchConfig": { "args": ["--no-sandbox", "--disable-setuid-sandbox"] }
   },
-  "urls": ["http://127.0.0.1:8080/"]
+  "urls": [
+    "http://127.0.0.1:8080/",
+    "http://127.0.0.1:8081/"
+  ]
 }

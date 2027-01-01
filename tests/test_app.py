@@ -1,6 +1,7 @@
 import re
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 from conftest import wait_for
@@ -126,6 +127,18 @@ def test_qobuz_login_logout(client):
     assert not client.qobuz_config.exists()
 
 
+def test_qobuz_auth_requires_app_id_for_import(client):
+    qobuz_login(client)
+    config = client.qobuz_config.read_text()
+    client.qobuz_config.write_text("\n".join(
+        line for line in config.splitlines() if not line.startswith("app_id")
+    ))
+    assert client.get("/api/auth", params={"provider": "qobuz"}).json()["logged_in"] is False
+    assert client.post("/api/playlists/import", json={
+        "provider": "qobuz", "url": "https://www.deezer.com/playlist/1479458365",
+    }).status_code == 401
+
+
 def test_qobuz_login_rejects_bad_credentials(client):
     for body in (
         {"email": "bad", "token": "x" * 61},
@@ -204,3 +217,134 @@ def test_qobuz_download_runs_with_expected_args(client):
     assert "100%" in job["log"]
     assert "x" * 61 not in "\n".join(job["log"])
     assert any("token output: ***" in line for line in job["log"])
+
+
+def test_playlist_import_requires_destination_login(client):
+    response = client.post("/api/playlists/import", json={
+        "provider": "tidal",
+        "url": "https://www.deezer.com/playlist/1479458365",
+    })
+    assert response.status_code == 401
+    assert client.get("/api/playlists/imports/missing").status_code == 404
+
+
+def test_playlist_import_validates_url_and_name(client):
+    login(client)
+    valid_url = "https://www.deezer.com/playlist/1479458365"
+    for url in (
+        "https://evil.example/playlist/1479458365",
+        "http://www.deezer.com/playlist/1479458365",
+        "not-a-url",
+        "https://www.deezer.com/playlist/1479458365" + "x" * 2048,
+    ):
+        response = client.post("/api/playlists/import", json={"provider": "tidal", "url": url})
+        assert response.status_code == 400
+    for name in ("x" * 101, "bad\nname", "bad\x00name"):
+        response = client.post("/api/playlists/import", json={
+            "provider": "tidal", "url": valid_url, "name": name,
+        })
+        assert response.status_code == 400
+    assert client.post("/api/playlists/import", json={
+        "provider": "deezer", "url": valid_url,
+    }).status_code == 422
+
+
+def test_playlist_import_job_running_then_done(client, monkeypatch):
+    import app.main as main
+
+    qobuz_login(client)
+    started = threading.Event()
+    release = threading.Event()
+    captured = {}
+
+    def fake_import(ref, provider, name, tidal_path, qobuz_path, progress):
+        captured.update(ref=ref, provider=provider, name=name, tidal_path=tidal_path, qobuz_path=qobuz_path)
+        started.set()
+        assert release.wait(5)
+        progress("Analyse terminée")
+        return {
+            "source": ref.kind,
+            "source_name": "Mix public",
+            "source_url": ref.url,
+            "source_count": 1,
+            "matched_count": 1,
+            "unmatched_count": 0,
+            "matched": [],
+            "unmatched": [],
+            "warnings": ["Avertissement public"],
+            "added_count": 1,
+            "destination": {
+                "provider": provider,
+                "id": "private-id",
+                "url": "https://play.qobuz.com/playlist/private-id",
+                "name": name,
+            },
+        }
+
+    monkeypatch.setattr(main, "run_playlist_import", fake_import)
+    response = client.post("/api/playlists/import", json={
+        "provider": "qobuz",
+        "url": "https://www.deezer.com/playlist/1479458365",
+        "name": "Mon import",
+    })
+    assert response.status_code == 200, response.text
+    jid = response.json()["id"]
+    assert started.wait(2)
+    assert client.get(f"/api/playlists/imports/{jid}").json()["status"] == "running"
+    release.set()
+    job = wait_for(lambda: (j := client.get(f"/api/playlists/imports/{jid}").json())["status"] != "running" and j)
+    assert job["status"] == "done"
+    assert job["provider"] == "qobuz"
+    assert job["source"] == "deezer"
+    assert job["url"] == "https://api.deezer.com/playlist/1479458365"
+    assert job["result"]["destination"]["url"] == "https://play.qobuz.com/playlist/private-id"
+    assert job["result"]["warnings"] == ["Avertissement public"]
+    assert job["log"] == ["Analyse terminée"]
+    assert captured["provider"] == "qobuz"
+    assert captured["name"] == "Mon import"
+    assert captured["tidal_path"] == main.AUTH_FILE
+    assert captured["qobuz_path"] == main.QOBUZ_CONFIG_FILE
+    assert client.get("/api/playlists/imports").json()[0]["id"] == jid
+    assert "x" * 61 not in response.text + str(job)
+
+
+def test_playlist_import_expected_failure_preserves_result(client, monkeypatch):
+    import app.main as main
+    from app.playlist_import import PlaylistImportError
+
+    login(client)
+
+    def fake_import(*args):
+        raise PlaylistImportError("Aucune correspondance fiable", {
+            "matched_count": 0,
+            "unmatched_count": 2,
+            "unmatched": [{"title": "Titre", "artist": "Artiste", "reason": "Aucune correspondance fiable"}],
+        })
+
+    monkeypatch.setattr(main, "run_playlist_import", fake_import)
+    jid = client.post("/api/playlists/import", json={
+        "provider": "tidal", "url": "https://www.deezer.com/playlist/1479458365",
+    }).json()["id"]
+    job = wait_for(lambda: (j := client.get(f"/api/playlists/imports/{jid}").json())["status"] != "running" and j)
+    assert job["status"] == "failed"
+    assert job["result"]["unmatched_count"] == 2
+    assert job["last"] == "Aucune correspondance fiable"
+
+
+def test_playlist_import_unexpected_error_does_not_leak_details(client, monkeypatch):
+    import app.main as main
+
+    login(client)
+    secret = "sensitive-runtime-detail"
+
+    def fake_import(*args):
+        raise RuntimeError(secret)
+
+    monkeypatch.setattr(main, "run_playlist_import", fake_import)
+    jid = client.post("/api/playlists/import", json={
+        "provider": "tidal", "url": "https://www.deezer.com/playlist/1479458365",
+    }).json()["id"]
+    job = wait_for(lambda: (j := client.get(f"/api/playlists/imports/{jid}").json())["status"] != "running" and j)
+    assert job["status"] == "failed"
+    assert job["last"] == "Erreur inattendue (RuntimeError)"
+    assert secret not in str(job)

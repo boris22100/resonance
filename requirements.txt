@@ -1,4 +1,6 @@
 tiddl==3.4.4
 qobuz-dl-ultimate==2.7.4
+requests==2.34.2
+beautifulsoup4==4.15.0
 fastapi==0.168.3
 uvicorn[standard]==0.58.0
