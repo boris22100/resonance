@@ -62,16 +62,26 @@ jobs:
         with:
           node-version: "22"
       - run: pip install -r requirements.txt
-      - name: Démarrer l'app (faux tiddl, aucun appel Tidal)
+      - name: Démarrer l'app (faux comptes, aucun appel externe)
         run: |
-          mkdir -p "$RUNNER_TEMP/bin" "$RUNNER_TEMP/music" "$RUNNER_TEMP/cfg"
-          MUSIC_ROOT="$RUNNER_TEMP/music" TIDDL_PATH="$RUNNER_TEMP/cfg" \
+          mkdir -p "$RUNNER_TEMP/music" "$RUNNER_TEMP/cfg-anon" "$RUNNER_TEMP/cfg-auth"
+          printf '%s' '{"token":"pa11y-not-a-real-token","user_id":"pa11y","country_code":"FR","expires_at":9999999999}' > "$RUNNER_TEMP/cfg-auth/auth.json"
+          MUSIC_ROOT="$RUNNER_TEMP/music" TIDDL_PATH="$RUNNER_TEMP/cfg-anon" QOBUZ_PATH="$RUNNER_TEMP/cfg-anon" \
             nohup python -m uvicorn app.main:app --port 8080 > app.log 2>&1 &
-          for i in $(seq 1 30); do curl -fs http://127.0.0.1:8080/api/health && break; sleep 1; done
+          MUSIC_ROOT="$RUNNER_TEMP/music" TIDDL_PATH="$RUNNER_TEMP/cfg-auth" QOBUZ_PATH="$RUNNER_TEMP/cfg-auth" \
+            nohup python -m uvicorn app.main:app --port 8081 > app-auth.log 2>&1 &
+          for i in $(seq 1 30); do
+            if curl -fs http://127.0.0.1:8080/api/health && curl -fs http://127.0.0.1:8081/api/health; then break; fi
+            sleep 1
+          done
+          curl -fs http://127.0.0.1:8080/api/health > /dev/null
+          curl -fs http://127.0.0.1:8081/api/health > /dev/null
       - name: pa11y-ci (WCAG 2 AA)
-        run: npx --yes pa11y-ci@4 --config .pa11yci.json
+        run: |
+          npx --yes pa11y-ci@4 --config .pa11yci.json
+          npx --yes pa11y-ci@4 --config .pa11y-import.json
       - if: failure()
-        run: cat app.log
+        run: cat app.log app-auth.log
 
   image:
     needs: [tests, vulncheck, gitleaks, a11y]

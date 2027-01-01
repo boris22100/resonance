@@ -31,6 +31,7 @@ if [ "$1" = "-r" ]; then
     printf '[qobuz]\\n'
     printf 'email = %s\\n' "$email"
     printf 'auth_token = %s\\n' "$token"
+    printf 'app_id = 123456789\\n'
     printf 'disable_keyring = %s\\n' "$disable_keyring"
     printf 'directory = %s\\n' "$directory"
     printf 'default_quality = %s\\n' "$quality"

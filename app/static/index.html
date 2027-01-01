@@ -22,12 +22,23 @@ button.ghost{background:transparent;color:var(--fg);border:1px solid var(--line)
 pre{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px;max-height:200px;overflow:auto;font-size:12px;white-space:pre-wrap;margin:8px 0 0}
 a{color:var(--acc)}.job{border-top:1px solid var(--line);padding:10px 0}.job:first-child{border:0}
 .help{color:var(--mut);font-size:13px;margin:12px 0}.help summary{cursor:pointer;color:var(--acc)}.help li{margin:4px 0}
+[hidden]{display:none!important}.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin:0 0 16px}
+.tab{background:transparent;color:var(--mut);border:0;border-bottom:2px solid transparent;border-radius:0;padding:10px 14px}
+.tab[aria-selected=true]{color:var(--acc);border-bottom-color:var(--acc)}
+.report{margin:8px 0}.report summary{cursor:pointer;color:var(--acc)}.report ul{padding-left:20px;max-height:240px;overflow:auto}
+.report li{margin:6px 0;font-size:13px}.destination-link{word-break:break-all}
 </style>
 </head>
 <body><main>
 <h1>Reso<span>nance</span></h1>
 <p class="sub">Interface web pour <a href="https://github.com/oskvr37/tiddl" target="_blank" rel="noopener">tiddl</a> et <a href="https://github.com/Sei969/qobuz-dl" target="_blank" rel="noopener">qobuz-dl Ultimate</a>. Abonnement requis, usage personnel.</p>
 
+<div class="tabs" role="tablist" aria-label="Espace de travail">
+  <button class="tab" id="downloadTab" type="button" role="tab" aria-selected="true" aria-controls="downloadPanel">Téléchargement</button>
+  <button class="tab" id="importTab" type="button" role="tab" aria-selected="false" aria-controls="importPanel" tabindex="-1" hidden>Import de playlist</button>
+</div>
+
+<div id="downloadPanel" role="tabpanel" aria-labelledby="downloadTab">
 <section class="card"><label for="provider">Service</label><select id="provider">
   <option value="tidal">Tidal</option><option value="qobuz">Qobuz</option>
 </select></section>
@@ -70,18 +81,70 @@ a{color:var(--acc)}.job{border-top:1px solid var(--line);padding:10px 0}.job:fir
 </section>
 
 <section class="card"><h2>3. Suivi</h2><div id="jobs" class="mut" aria-live="polite">Aucun téléchargement.</div></section>
+</div>
+
+<div id="importPanel" role="tabpanel" aria-labelledby="importTab" hidden>
+<section class="card">
+  <h2>Importer une playlist publique</h2>
+  <p class="help">Retrouvez les titres dans le catalogue Tidal ou Qobuz, puis créez une playlist dans le compte connecté. Les plateformes sources acceptées sont Spotify, Apple Music, Deezer et YouTube Music.</p>
+  <form id="importForm" autocomplete="off">
+    <label for="importProvider">Compte de destination</label>
+    <select id="importProvider" required disabled></select>
+    <label for="importUrl">URL de la playlist publique</label>
+    <input id="importUrl" type="url" required maxlength="2048" spellcheck="false" placeholder="https://open.spotify.com/playlist/…" aria-describedby="importSourceHelp">
+    <p class="help" id="importSourceHelp">La playlist source doit être publique et accessible sans connexion. Spotify expose au maximum ses 50 premiers titres via sa page publique.</p>
+    <label for="importName">Nom de la playlist de destination (facultatif)</label>
+    <input id="importName" type="text" maxlength="100" placeholder="Reprend le nom de la playlist source">
+    <p class="help"><strong>Création dans le compte :</strong> une playlist <strong>privée</strong> sera créée dans la destination choisie et les titres reconnus y seront ajoutés, par lots de 100, dans la limite de 500 titres. Les titres non reconnus ou ambigus seront listés dans le rapport. Aucun fichier audio ne sera téléchargé.</p>
+    <p><button id="importGo" type="submit" disabled>Importer dans le compte</button> <span id="importMsg" class="err" role="alert"></span></p>
+  </form>
+</section>
+<section class="card"><h2>Suivi des imports</h2><div id="importJobs" class="mut" aria-live="polite">Aucun import.</div></section>
+</div>
 </main>
 <script>
 const $=s=>document.querySelector(s);
 const api=(u,o={})=>fetch(u,{headers:{'Content-Type':'application/json'},...o}).then(async r=>{const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.detail||r.statusText);return d});
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-let logged=false,cwd='',provider='tidal';
+const safeHref=value=>{try{const url=new URL(value);return url.protocol==='https:'?esc(url.href):''}catch{return ''}};
+const link=(value,label)=>{const href=safeHref(value);return href?`<a href="${href}" target="_blank" rel="noopener">${esc(label)}</a>`:esc(label)};
+let logged=false,cwd='',provider='tidal',activeTab='download',authSequence=0,importRefreshPending=false,importStarting=false,lastAuthRender='';
+let initialImportTab=new URLSearchParams(location.search).get('tab')==='import';
+const connected={tidal:false,qobuz:false};
 const providerNames={tidal:'Tidal',qobuz:'Qobuz'};
 const qualityOptions={
   tidal:[['max',"MAX : FLAC jusqu'à 24-bit/192 kHz"],['high','HIGH : FLAC 16-bit/44,1 kHz'],['normal','NORMAL : AAC 320 kbps'],['low','LOW : AAC 96 kbps']],
   qobuz:[['27',"MAX : FLAC jusqu'à 24-bit/192 kHz"],['7','HI-RES : FLAC 24-bit/96 kHz'],['6','LOSSLESS : FLAC 16-bit/44,1 kHz'],['5','MP3 : 320 kbps']]
 };
+const importStatusLabels={running:'En cours',done:'Terminé',failed:'Échec'};
 
+function anyConnected(){return connected.tidal||connected.qobuz}
+function activateTab(name,focus=false){
+  if(name==='import'&&!anyConnected())return;
+  activeTab=name;
+  const importing=name==='import';
+  $('#downloadPanel').hidden=importing;$('#importPanel').hidden=!importing;
+  $('#downloadTab').setAttribute('aria-selected',String(!importing));$('#importTab').setAttribute('aria-selected',String(importing));
+  $('#downloadTab').tabIndex=importing?-1:0;$('#importTab').tabIndex=importing?0:-1;
+  if(focus)(importing?$('#importTab'):$('#downloadTab')).focus();
+  if(importing)refreshImports();else refreshJobs();
+}
+function updateImportAvailability(){
+  const available=['tidal','qobuz'].filter(p=>connected[p]);
+  const any=available.length>0,select=$('#importProvider'),previous=select.value,key=available.join(',');
+  $('#importTab').hidden=!any;
+  if(select.dataset.connected!==key){
+    select.innerHTML=available.map(p=>`<option value="${p}">${providerNames[p]}</option>`).join('');
+    select.dataset.connected=key;
+  }
+  if(available.includes(previous))select.value=previous;
+  select.disabled=!any;$('#importGo').disabled=!any||importStarting;
+  if(!any&&activeTab==='import'){
+    activateTab('download');
+    if(document.activeElement===$('#importTab'))$('#downloadTab').focus();
+  }
+  if(any&&initialImportTab){initialImportTab=false;activateTab('import')}
+}
 function updateProvider(){
   $('#authTitle').textContent=`1. Connexion ${providerNames[provider]}`;
   $('#tidalAuth').hidden=provider!=='tidal';$('#qobuzAuth').hidden=provider!=='qobuz';
@@ -108,11 +171,27 @@ function renderQobuz(a){
   $('#qobuzForm').hidden=a.logged_in;
 }
 async function refreshAuth(){
-  const p=provider,a=await api('/api/auth?provider='+p);if(p!==provider)return;
-  logged=a.logged_in;if(p==='tidal')renderTidal(a);else renderQobuz(a);$('#go').disabled=!logged;
+  const p=provider,sequence=++authSequence;
+  try{
+    const [tidal,qobuz]=await Promise.all([api('/api/auth?provider=tidal'),api('/api/auth?provider=qobuz')]);
+    if(sequence!==authSequence||p!==provider)return;
+    connected.tidal=tidal.logged_in;connected.qobuz=qobuz.logged_in;
+    const a=p==='tidal'?tidal:qobuz,renderKey=p+JSON.stringify(a);
+    logged=a.logged_in;
+    if(renderKey!==lastAuthRender){
+      if(p==='tidal')renderTidal(a);else renderQobuz(a);
+      lastAuthRender=renderKey;
+    }
+    $('#go').disabled=!logged;updateImportAvailability();
+  }catch(err){
+    if(sequence!==authSequence)return;
+    logged=false;$('#go').disabled=true;
+    const target=p==='tidal'?$('#authBody'):$('#qobuzStatus');
+    target.textContent=`Statut de connexion indisponible : ${err.message}`;
+  }
 }
 async function login(){await api('/api/auth/login',{method:'POST'});poll()}
-async function logout(){await api(provider==='qobuz'?'/api/auth/qobuz/logout':'/api/auth/logout',{method:'POST'});refreshAuth()}
+async function logout(){await api(provider==='qobuz'?'/api/auth/qobuz/logout':'/api/auth/logout',{method:'POST'});await refreshAuth()}
 async function poll(){const p=provider;await refreshAuth();if(p===provider&&!logged)setTimeout(()=>{if(provider===p&&!logged)poll()},2000)}
 $('#provider').onchange=()=>{provider=$('#provider').value;logged=false;$('#go').disabled=true;updateProvider();refreshAuth()};
 $('#qobuzForm').onsubmit=async e=>{
@@ -120,6 +199,20 @@ $('#qobuzForm').onsubmit=async e=>{
   try{await api('/api/auth/qobuz/login',{method:'POST',body:JSON.stringify({email:$('#qobuzEmail').value,token:$('#qobuzToken').value})});$('#qobuzMsg').textContent='';await refreshAuth()}
   catch(err){$('#qobuzMsg').textContent=err.message}
   finally{$('#qobuzToken').value='';button.disabled=false}
+};
+$('#downloadTab').onclick=()=>{initialImportTab=false;activateTab('download')};
+$('#importTab').onclick=()=>{initialImportTab=false;activateTab('import')};
+$('.tabs').onkeydown=e=>{
+  const tabs=[$('#downloadTab'),$('#importTab')].filter(tab=>!tab.hidden),index=tabs.indexOf(document.activeElement);
+  if(index<0)return;
+  let next;
+  if(e.key==='ArrowLeft')next=(index+tabs.length-1)%tabs.length;
+  else if(e.key==='ArrowRight')next=(index+1)%tabs.length;
+  else if(e.key==='Home')next=0;
+  else if(e.key==='End')next=tabs.length-1;
+  else return;
+  e.preventDefault();initialImportTab=false;
+  activateTab(tabs[next].id==='importTab'?'import':'download',true);
 };
 
 async function loadDirs(p){
@@ -139,15 +232,58 @@ $('#go').onclick=async()=>{
     $('#urls').value='';refreshJobs()}catch(e){$('#msg').textContent=e.message}};
 
 async function refreshJobs(){
-  const js=await api('/api/downloads');if(!js.length)return;
-  $('#jobs').innerHTML=js.map(j=>`<div class="job"><b>${esc(j.urls.join(', '))}</b>
-    <span class="pill">${esc(providerNames[j.provider]||j.provider||'Tidal')}</span>
-    <span class="pill ${j.status==='done'?'ok':j.status==='failed'?'err':''}">${j.status}</span>
-    <span class="mut">${esc(j.quality)} → ${esc(j.path)}</span>
-    ${j.status==='running'?`<button class="ghost" onclick="cancel('${j.id}')">Annuler</button>`:''}
-    <pre aria-label="Journal du téléchargement">${esc((j.log||[]).slice(j.status==='failed'?-25:-6).join('\n')||'…')}</pre></div>`).join('');
+  try{
+    const js=await api('/api/downloads');
+    $('#jobs').innerHTML=js.length?js.map(j=>`<div class="job"><b>${esc(j.urls.join(', '))}</b>
+      <span class="pill">${esc(providerNames[j.provider]||j.provider||'Tidal')}</span>
+      <span class="pill ${j.status==='done'?'ok':j.status==='failed'?'err':''}">${esc(j.status)}</span>
+      <span class="mut">${esc(j.quality)} → ${esc(j.path)}</span>
+      ${j.status==='running'?`<button class="ghost" onclick="cancel('${j.id}')">Annuler</button>`:''}
+      <pre aria-label="Journal du téléchargement">${esc((j.log||[]).slice(j.status==='failed'?-25:-6).join('\n')||'…')}</pre></div>`).join(''):'Aucun téléchargement.';
+  }catch(err){$('#jobs').textContent=err.message}
 }
 async function cancel(id){await api(`/api/downloads/${id}/cancel`,{method:'POST'});refreshJobs()}
 
-updateProvider();refreshAuth();loadDirs('');refreshJobs();setInterval(refreshJobs,2000);setInterval(()=>{if(!logged)refreshAuth()},5000);
+function renderImportJob(j){
+  const r=j.result||{},sourceName=r.source_name||j.url||'Playlist importée';
+  const destination=r.destination?`<p class="ok">Playlist privée créée : <strong>${esc(r.destination.name)}</strong> — ${link(r.destination.url,'Ouvrir dans '+providerNames[r.destination.provider])}</p>`:'';
+  const warnings=(r.warnings||[]).map(w=>`<p class="mut">${esc(w)}</p>`).join('');
+  const matched=(r.matched||[]).length?`<details class="report"><summary>Titres associés (${r.matched.length})</summary><ul>${r.matched.map(t=>`<li>${esc(t.title)} — ${esc(t.artist)}<br><span class="mut">→ ${esc(t.destination_title)} — ${esc(t.destination_artist)}</span></li>`).join('')}</ul></details>`:'';
+  const unmatched=(r.unmatched||[]).length?`<details class="report"><summary>Titres non importés (${r.unmatched.length})</summary><ul>${r.unmatched.map(t=>`<li><strong>${esc(t.title)}</strong> — ${esc(t.artist)}<br><span class="mut">${esc(t.reason)}</span></li>`).join('')}</ul></details>`:'';
+  return `<div class="job"><b>${link(r.source_url||j.url,sourceName)}</b>
+    <span class="pill">${esc(providerNames[j.provider]||j.provider)}</span>
+    <span class="pill ${j.status==='done'?'ok':j.status==='failed'?'err':''}">${esc(importStatusLabels[j.status]||j.status)}</span>
+    <span class="mut">${esc(r.source||j.source||'')}</span>
+    ${destination}
+    <p class="mut">${esc(r.added_count||0)} titres ajoutés · ${esc(r.matched_count||0)} correspondances · ${esc(r.unmatched_count||0)} titres non importés</p>
+    ${warnings}${matched}${unmatched}${r.error?`<p class="err">${esc(r.error)}</p>`:''}
+    <pre aria-label="Journal de l’import">${esc((j.log||[]).slice(-8).join('\n')||'…')}</pre></div>`;
+}
+async function refreshImports(){
+  if(importRefreshPending)return;
+  importRefreshPending=true;
+  try{
+    const js=await api('/api/playlists/imports');
+    $('#importJobs').innerHTML=js.length?js.map(renderImportJob).join(''):'Aucun import.';
+  }catch(err){$('#importJobs').innerHTML=`<p class="err">${esc(err.message)}</p>`}
+  finally{importRefreshPending=false}
+}
+$('#importForm').onsubmit=async e=>{
+  e.preventDefault();
+  if(importStarting)return;
+  importStarting=true;updateImportAvailability();
+  $('#importMsg').className='mut';$('#importMsg').textContent='Demande d’import en cours…';
+  try{
+    await api('/api/playlists/import',{method:'POST',body:JSON.stringify({
+      provider:$('#importProvider').value,url:$('#importUrl').value,name:$('#importName').value||null,
+    })});
+    $('#importUrl').value='';$('#importMsg').textContent='';await refreshImports();
+  }catch(err){$('#importMsg').className='err';$('#importMsg').textContent=err.message}
+  finally{importStarting=false;updateImportAvailability()}
+};
+
+updateProvider();refreshAuth();loadDirs('');refreshJobs();
+setInterval(()=>{if(activeTab==='download')refreshJobs()},2000);
+setInterval(()=>{if(activeTab==='import')refreshImports()},2000);
+setInterval(refreshAuth,5000);
 </script></body></html>
