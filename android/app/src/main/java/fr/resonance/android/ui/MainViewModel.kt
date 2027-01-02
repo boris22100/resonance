@@ -4,14 +4,15 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import fr.resonance.android.DependencyContainer
-import fr.resonance.android.data.QobuzAuthException
-import fr.resonance.android.data.QobuzConfigException
-import fr.resonance.android.data.QobuzNetworkException
-import fr.resonance.android.data.QobuzOperations
-import fr.resonance.android.data.Track
+import fr.resonance.android.data.AudioQuality
 import fr.resonance.android.data.CredentialStore
-import fr.resonance.android.data.UserToken
+import fr.resonance.android.data.MusicAuthException
+import fr.resonance.android.data.MusicConfigException
+import fr.resonance.android.data.MusicNetworkException
+import fr.resonance.android.data.MusicOperations
 import fr.resonance.android.data.TokenValidator
+import fr.resonance.android.data.Track
+import fr.resonance.android.data.UserToken
 import fr.resonance.android.download.DownloadEnqueuer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,7 +30,7 @@ data class UiState(
 )
 
 class MainViewModel(
-    private val operations: QobuzOperations,
+    private val operations: MusicOperations,
     private val credentials: CredentialStore,
     private val downloads: DownloadEnqueuer,
 ) : ViewModel() {
@@ -44,12 +45,19 @@ class MainViewModel(
     private val mutableQuery = MutableStateFlow("")
     val query: StateFlow<String> = mutableQuery.asStateFlow()
 
+    private val mutableQuality = MutableStateFlow(AudioQuality.LOSSLESS)
+    val quality: StateFlow<AudioQuality> = mutableQuality.asStateFlow()
+
     fun onTokenInputChange(value: String) {
-        mutableTokenInput.value = value.filterNot { it.isWhitespace() }.take(4096)
+        mutableTokenInput.value = value.filterNot { it.isWhitespace() }.take(8192)
     }
 
     fun onQueryChange(value: String) {
         mutableQuery.value = value.take(200)
+    }
+
+    fun onQualityChange(value: AudioQuality) {
+        mutableQuality.value = value
     }
 
     fun connect() {
@@ -80,7 +88,7 @@ class MainViewModel(
         if (mutableState.value.busy) return
         val token = credentials.loadToken()
         if (token == null) {
-            mutableState.update { it.copy(connected = false, error = "Connectez votre compte Qobuz") }
+            mutableState.update { it.copy(connected = false, error = "Connectez votre compte Tidal") }
             return
         }
         val cleaned = mutableQuery.value.trim()
@@ -105,7 +113,7 @@ class MainViewModel(
                 mutableState.update {
                     it.copy(
                         busy = false,
-                        connected = error !is QobuzAuthException,
+                        connected = error !is MusicAuthException,
                         error = messageFor(error),
                     )
                 }
@@ -115,11 +123,12 @@ class MainViewModel(
 
     fun download(track: Track) {
         if (credentials.loadToken() == null) {
-            mutableState.update { it.copy(connected = false, error = "Connectez votre compte Qobuz") }
+            mutableState.update { it.copy(connected = false, error = "Connectez votre compte Tidal") }
             return
         }
-        downloads.enqueue(track)
-        mutableState.update { it.copy(info = "Téléchargement programmé : ${track.title}") }
+        val quality = mutableQuality.value
+        downloads.enqueue(track, quality)
+        mutableState.update { it.copy(info = "Téléchargement ${quality.wireValue} programmé : ${track.title}") }
     }
 
     fun logout() {
@@ -130,9 +139,9 @@ class MainViewModel(
     }
 
     private fun messageFor(error: Exception): String = when (error) {
-        is QobuzAuthException -> "Jeton refusé ou expiré. Reconnectez votre compte."
-        is QobuzConfigException -> "Configuration Qobuz indisponible. Réessayez plus tard."
-        is QobuzNetworkException -> "Qobuz inaccessible. Vérifiez votre connexion."
+        is MusicAuthException -> "Jeton refusé ou expiré. Reconnectez votre compte."
+        is MusicConfigException -> "Réponse Tidal incompatible. Réessayez plus tard."
+        is MusicNetworkException -> "Tidal inaccessible. Vérifiez votre connexion."
         else -> "Opération impossible. Réessayez."
     }
 }
@@ -144,7 +153,7 @@ class MainViewModelFactory(
         if (modelClass.isAssignableFrom(MainViewModel::class.java)) {
             @Suppress("UNCHECKED_CAST")
             return MainViewModel(
-                dependencies.qobuzApi,
+                dependencies.tidalApi,
                 dependencies.credentialStore,
                 dependencies.downloadEnqueuer,
             ) as T

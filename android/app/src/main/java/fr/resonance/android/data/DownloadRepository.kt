@@ -11,18 +11,19 @@ import java.io.OutputStream
 
 class DownloadRepository(
     private val client: OkHttpClient,
-    private val directUrlProvider: DirectUrlProvider,
+    private val streamProvider: StreamProvider,
     private val urlValidator: DownloadUrlValidator,
 ) {
     suspend fun download(
         track: Track,
         token: UserToken,
+        quality: AudioQuality,
         output: DownloadOutput,
         onProgress: suspend (DownloadProgress) -> Unit,
     ): Long = withContext(Dispatchers.IO) {
-        val signedUrl = directUrlProvider.directDownloadUrl(track.id, token)
-        val url = urlValidator.validate(signedUrl.value)
-        output.write(track, "audio/mpeg") { stream ->
+        val audio = streamProvider.stream(track.id, token, quality)
+        val url = urlValidator.validate(audio.url.value)
+        output.write(track, audio.format.mimeType, audio.format.extension) { stream ->
             writeUrl(url, stream, onProgress)
         }
     }
@@ -56,8 +57,8 @@ class DownloadRepository(
         repeat(MAX_REDIRECTS + 1) {
             val request = Request.Builder()
                 .url(current)
-                .header("Accept", "audio/mpeg,*/*")
-                .header("User-Agent", QobuzApi.USER_AGENT)
+                .header("Accept", "audio/flac,audio/mp4,*/*")
+                .header("User-Agent", TidalApi.USER_AGENT)
                 .get()
                 .build()
             val response = try {

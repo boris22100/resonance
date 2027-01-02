@@ -19,6 +19,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -40,6 +41,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import fr.resonance.android.R
+import fr.resonance.android.data.AudioQuality
 import fr.resonance.android.data.TokenValidator
 import fr.resonance.android.data.Track
 
@@ -49,6 +51,7 @@ fun ResonanceApp(viewModel: MainViewModel) {
     val state by viewModel.state.collectAsState()
     val token by viewModel.tokenInput.collectAsState()
     val query by viewModel.query.collectAsState()
+    val quality by viewModel.quality.collectAsState()
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         topBar = { TopAppBar(title = { Text(stringResource(R.string.app_name)) }) },
@@ -69,8 +72,10 @@ fun ResonanceApp(viewModel: MainViewModel) {
             if (state.connected) {
                 ConnectedContent(
                     query = query,
+                    quality = quality,
                     state = state,
                     onQueryChange = viewModel::onQueryChange,
+                    onQualityChange = viewModel::onQualityChange,
                     onSearch = viewModel::search,
                     onDownload = viewModel::download,
                     onLogout = viewModel::logout,
@@ -137,8 +142,10 @@ private fun ConnectionContent(
 @Composable
 private fun ConnectedContent(
     query: String,
+    quality: AudioQuality,
     state: UiState,
     onQueryChange: (String) -> Unit,
+    onQualityChange: (AudioQuality) -> Unit,
     onSearch: () -> Unit,
     onDownload: (Track) -> Unit,
     onLogout: () -> Unit,
@@ -149,6 +156,18 @@ private fun ConnectedContent(
     ) {
         Text(text = stringResource(R.string.connected_account), style = MaterialTheme.typography.titleLarge)
         TextButton(onClick = onLogout) { Text(stringResource(R.string.logout_action)) }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(
+            selected = quality == AudioQuality.LOSSLESS,
+            onClick = { onQualityChange(AudioQuality.LOSSLESS) },
+            label = { Text(stringResource(R.string.quality_lossless)) },
+        )
+        FilterChip(
+            selected = quality == AudioQuality.HIGH,
+            onClick = { onQualityChange(AudioQuality.HIGH) },
+            label = { Text(stringResource(R.string.quality_high)) },
+        )
     }
     OutlinedTextField(
         value = query,

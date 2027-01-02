@@ -44,13 +44,16 @@ class DownloadRepositoryTest {
         val downloaded = repository(server.url("/file").toString()).download(
             track,
             token,
+            AudioQuality.LOSSLESS,
             output,
         ) { progress.add(it) }
         assertEquals(content.size.toLong(), downloaded)
         assertArrayEquals(content, output.bytes.toByteArray())
+        assertEquals("audio/flac", output.mimeType)
+        assertEquals("flac", output.extension)
         assertEquals(content.size.toLong(), progress.last().bytes)
         assertEquals(content.size.toLong(), progress.last().totalBytes)
-        assertNull(server.takeRequest().headers["X-User-Auth-Token"])
+        assertNull(server.takeRequest().headers["Authorization"])
     }
 
     @Test
@@ -58,7 +61,12 @@ class DownloadRepositoryTest {
         server.enqueue(MockResponse(code = 302, headers = headersOf("Location", "/final")))
         server.enqueue(binaryResponse(byteArrayOf(7, 8, 9)))
         val output = MemoryOutput()
-        repository(server.url("/start").toString()).download(track, token, output) {}
+        repository(server.url("/start").toString()).download(
+            track,
+            token,
+            AudioQuality.LOSSLESS,
+            output,
+        ) {}
         assertEquals(2, server.requestCount)
         assertEquals("/start", server.takeRequest().url.encodedPath)
         assertEquals("/final", server.takeRequest().url.encodedPath)
@@ -75,7 +83,7 @@ class DownloadRepositoryTest {
         }
         val repository = repository(server.url("/start").toString(), validator)
         val error = try {
-            repository.download(track, token, MemoryOutput()) {}
+            repository.download(track, token, AudioQuality.LOSSLESS, MemoryOutput()) {}
             null
         } catch (error: Exception) {
             error
@@ -90,7 +98,7 @@ class DownloadRepositoryTest {
         server.enqueue(MockResponse(code = 500, body = "private-body"))
         val repository = repository(server.url("/file?signature=sensitive").toString())
         val error = try {
-            repository.download(track, token, MemoryOutput()) {}
+            repository.download(track, token, AudioQuality.LOSSLESS, MemoryOutput()) {}
             null
         } catch (error: Exception) {
             error
@@ -104,9 +112,15 @@ class DownloadRepositoryTest {
         url: String,
         validator: DownloadUrlValidator = DownloadUrlValidator { it.toHttpUrl() },
     ): DownloadRepository {
-        val provider = object : DirectUrlProvider {
-            override suspend fun directDownloadUrl(trackId: Long, token: UserToken): SignedDownloadUrl =
-                SignedDownloadUrl(url)
+        val provider = object : StreamProvider {
+            override suspend fun stream(
+                trackId: Long,
+                token: UserToken,
+                quality: AudioQuality,
+            ): AudioStream = AudioStream(
+                SignedDownloadUrl(url),
+                AudioFormat("flac", "audio/flac"),
+            )
         }
         return DownloadRepository(
             OkHttpClient.Builder().followRedirects(false).build(),
@@ -123,11 +137,18 @@ class DownloadRepositoryTest {
 
     private class MemoryOutput : DownloadOutput {
         val bytes = ByteArrayOutputStream()
+        var mimeType: String? = null
+        var extension: String? = null
 
         override suspend fun write(
             track: Track,
             mimeType: String,
+            extension: String,
             block: suspend (OutputStream) -> Long,
-        ): Long = block(bytes)
+        ): Long {
+            this.mimeType = mimeType
+            this.extension = extension
+            return block(bytes)
+        }
     }
 }

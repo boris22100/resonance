@@ -19,6 +19,7 @@ interface DownloadOutput {
     suspend fun write(
         track: Track,
         mimeType: String,
+        extension: String,
         block: suspend (OutputStream) -> Long,
     ): Long
 }
@@ -29,10 +30,11 @@ class MediaStoreDownloadOutput(
     override suspend fun write(
         track: Track,
         mimeType: String,
+        extension: String,
         block: suspend (OutputStream) -> Long,
     ): Long = withContext(Dispatchers.IO) {
         val values = ContentValues().apply {
-            put(MediaStore.Audio.Media.DISPLAY_NAME, FileNames.trackFileName(track))
+            put(MediaStore.Audio.Media.DISPLAY_NAME, FileNames.trackFileName(track, extension))
             put(MediaStore.Audio.Media.MIME_TYPE, mimeType)
             put(MediaStore.Audio.Media.RELATIVE_PATH, "Music/Resonance")
             put(MediaStore.Audio.Media.IS_PENDING, 1)
@@ -71,10 +73,13 @@ class MediaStoreDownloadOutput(
 }
 
 object FileNames {
-    fun trackFileName(track: Track): String {
+    fun trackFileName(track: Track, extension: String): String {
+        if (extension !in SUPPORTED_EXTENSIONS) {
+            throw DownloadException("Format audio non pris en charge")
+        }
         val artist = sanitize(track.artist).take(50).ifBlank { "Artiste" }
         val title = sanitize(track.title).take(60).ifBlank { "Titre" }
-        return "$artist-$title-${track.id}.mp3"
+        return "$artist-$title-${track.id}.$extension"
     }
 
     fun sanitize(value: String): String {
@@ -89,4 +94,6 @@ object FileNames {
             .take(60)
             .trim()
     }
+
+    private val SUPPORTED_EXTENSIONS = setOf("flac", "m4a")
 }

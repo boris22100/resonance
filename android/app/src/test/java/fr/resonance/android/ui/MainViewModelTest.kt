@@ -1,8 +1,9 @@
 package fr.resonance.android.ui
 
+import fr.resonance.android.data.AudioQuality
 import fr.resonance.android.data.CredentialStore
-import fr.resonance.android.data.QobuzAuthException
-import fr.resonance.android.data.QobuzOperations
+import fr.resonance.android.data.MusicAuthException
+import fr.resonance.android.data.MusicOperations
 import fr.resonance.android.data.Track
 import fr.resonance.android.data.UserToken
 import fr.resonance.android.download.DownloadEnqueuer
@@ -65,7 +66,7 @@ class MainViewModelTest {
     @Test
     fun rejectedConnectionDoesNotPersistOrDiscloseToken() = runTest(dispatcher) {
         val credentials = FakeCredentials()
-        val operations = FakeOperations().apply { connectError = QobuzAuthException() }
+        val operations = FakeOperations().apply { connectError = MusicAuthException() }
         val viewModel = MainViewModel(operations, credentials, FakeDownloads())
         val secret = "s".repeat(61)
         viewModel.onTokenInputChange(secret)
@@ -77,15 +78,18 @@ class MainViewModelTest {
     }
 
     @Test
-    fun downloadEnqueuesOnlyTrackMetadata() = runTest(dispatcher) {
+    fun downloadEnqueuesTrackAndSelectedQualityWithoutToken() = runTest(dispatcher) {
         val credentials = FakeCredentials().apply { token = UserToken("t".repeat(61)) }
         val downloads = FakeDownloads()
         val viewModel = MainViewModel(FakeOperations(), credentials, downloads)
         val track = Track(42, "Titre", "Artiste", "Album", 178)
+        viewModel.onQualityChange(AudioQuality.HIGH)
         viewModel.download(track)
-        assertEquals(listOf(track), downloads.tracks)
-        assertFalse(downloads.tracks.toString().contains(credentials.token!!.value))
-        assertTrue(viewModel.state.value.info.orEmpty().contains("Titre"))
+        assertEquals(1, downloads.enqueued.size)
+        assertEquals(track, downloads.enqueued[0].track)
+        assertEquals(AudioQuality.HIGH, downloads.enqueued[0].quality)
+        assertFalse(downloads.enqueued.toString().contains(credentials.token!!.value))
+        assertTrue(viewModel.state.value.info.orEmpty().contains("HIGH"))
     }
 
     @Test
@@ -116,7 +120,7 @@ class MainViewModelTest {
         }
     }
 
-    private class FakeOperations : QobuzOperations {
+    private class FakeOperations : MusicOperations {
         var connectCount = 0
         var connectError: Exception? = null
 
@@ -129,10 +133,12 @@ class MainViewModelTest {
     }
 
     private class FakeDownloads : DownloadEnqueuer {
-        val tracks = mutableListOf<Track>()
+        data class Enqueued(val track: Track, val quality: AudioQuality)
 
-        override fun enqueue(track: Track) {
-            tracks.add(track)
+        val enqueued = mutableListOf<Enqueued>()
+
+        override fun enqueue(track: Track, quality: AudioQuality) {
+            enqueued.add(Enqueued(track, quality))
         }
     }
 }

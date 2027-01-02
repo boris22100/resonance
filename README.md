@@ -6,7 +6,7 @@ Interface web conteneurisée pour [tiddl](https://github.com/oskvr37/tiddl) (Tid
 
 ## Application Android autonome
 
-Un client natif Kotlin/Jetpack Compose est en cours de développement dans [`android/`](android/README.md), indépendamment du service Docker. Le MVP actuel permet de rechercher et télécharger des titres **Qobuz en MP3 direct** sur Android 10+, avec stockage du jeton dans Android Keystore et téléchargements en arrière-plan. Tidal, le FLAC et les playlists ne sont pas encore pris en charge par ce client.
+Un client natif Kotlin/Jetpack Compose est en cours de développement dans [`android/`](android/README.md), indépendamment du service Docker. Le MVP actuel permet de rechercher et télécharger des titres **Tidal en HIGH/M4A ou LOSSLESS/FLAC** sur Android 10+, avec stockage du jeton dans Android Keystore et téléchargements en arrière-plan. Le Hi-Res DASH, le renouvellement du jeton et les playlists ne sont pas encore pris en charge par ce client.
 
 ## Démarrage
 
