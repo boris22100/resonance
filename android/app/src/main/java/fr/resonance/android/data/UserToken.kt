@@ -6,5 +6,5 @@ class UserToken(val value: String) {
 
 object TokenValidator {
     fun isValid(value: String): Boolean =
-        value.length in 61..4096 && value.none { it.isWhitespace() }
+        value.length in 20..8192 && value.none { it.isWhitespace() }
 }

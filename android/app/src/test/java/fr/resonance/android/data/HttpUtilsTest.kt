@@ -46,7 +46,7 @@ class HttpUtilsTest {
             error
         }
         assertNotNull(error)
-        assertTrue(error is QobuzException)
+        assertTrue(error is MusicException)
         assertFalse(error.toString().contains("12345678901"))
     }
 }

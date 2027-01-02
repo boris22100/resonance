@@ -76,9 +76,9 @@ class AndroidCredentialStore(context: Context) : CredentialStore {
     }
 
     private companion object {
-        const val PREFERENCES_NAME = "resonance_credentials"
-        const val KEY_TOKEN = "qobuz_user_token"
-        const val KEY_ALIAS = "resonance_qobuz_token_key"
+        const val PREFERENCES_NAME = "resonance_tidal_credentials"
+        const val KEY_TOKEN = "tidal_user_token"
+        const val KEY_ALIAS = "resonance_tidal_token_key"
         const val ANDROID_KEY_STORE = "AndroidKeyStore"
         const val TRANSFORMATION = "AES/GCM/NoPadding"
         const val IV_BYTES = 12

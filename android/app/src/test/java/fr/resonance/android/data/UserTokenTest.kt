@@ -7,11 +7,11 @@ import org.junit.Test
 class UserTokenTest {
     @Test
     fun validatesLengthAndWhitespace() {
-        assertTrue(TokenValidator.isValid("x".repeat(61)))
-        assertTrue(TokenValidator.isValid("x".repeat(4096)))
-        assertFalse(TokenValidator.isValid("x".repeat(60)))
-        assertFalse(TokenValidator.isValid("x".repeat(4097)))
-        assertFalse(TokenValidator.isValid("x".repeat(60) + " "))
+        assertTrue(TokenValidator.isValid("x".repeat(20)))
+        assertTrue(TokenValidator.isValid("x".repeat(8192)))
+        assertFalse(TokenValidator.isValid("x".repeat(19)))
+        assertFalse(TokenValidator.isValid("x".repeat(8193)))
+        assertFalse(TokenValidator.isValid("x".repeat(19) + " "))
     }
 
     @Test

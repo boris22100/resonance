@@ -6,11 +6,12 @@ import androidx.work.Data
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import fr.resonance.android.ResonanceApplication
+import fr.resonance.android.data.AudioQuality
 import fr.resonance.android.data.DownloadException
 import fr.resonance.android.data.DownloadProgress
 import fr.resonance.android.data.MediaStoreDownloadOutput
-import fr.resonance.android.data.QobuzNetworkException
-import fr.resonance.android.data.QobuzResponseException
+import fr.resonance.android.data.MusicNetworkException
+import fr.resonance.android.data.MusicResponseException
 import fr.resonance.android.data.Track
 import kotlinx.coroutines.CancellationException
 
@@ -21,6 +22,7 @@ class DownloadWorker(
     override suspend fun doWork(): Result {
         val track = trackFrom(inputData)
         if (track.id <= 0) return Result.failure()
+        val quality = AudioQuality.fromWire(inputData.getString(KEY_QUALITY))
         val dependencies = (applicationContext as ResonanceApplication).dependencies
         val token = dependencies.credentialStore.loadToken() ?: return Result.failure()
         val notifications = DownloadNotifications(applicationContext)
@@ -28,7 +30,7 @@ class DownloadWorker(
         return try {
             setForegroundAsync(notifications.foregroundInfo(track, DownloadProgress(0, 0)))
             var lastPercent = -5
-            dependencies.downloadRepository.download(track, token, output) { progress ->
+            dependencies.downloadRepository.download(track, token, quality, output) { progress ->
                 val percent = if (progress.totalBytes > 0) {
                     (progress.bytes * 100 / progress.totalBytes).toInt()
                 } else {
@@ -53,8 +55,8 @@ class DownloadWorker(
             notifications.failed(track)
             when (error) {
                 is DownloadException -> if (error.retryable) Result.retry() else Result.failure()
-                is QobuzNetworkException -> Result.retry()
-                is QobuzResponseException -> {
+                is MusicNetworkException -> Result.retry()
+                is MusicResponseException -> {
                     if (error.statusCode >= 500) Result.retry() else Result.failure()
                 }
                 else -> Result.failure()
@@ -80,6 +82,7 @@ class DownloadWorker(
         const val KEY_ARTIST = "track_artist"
         const val KEY_ALBUM = "track_album"
         const val KEY_DURATION = "track_duration"
+        const val KEY_QUALITY = "track_quality"
         const val KEY_PROGRESS_BYTES = "progress_bytes"
         const val KEY_PROGRESS_TOTAL = "progress_total"
     }

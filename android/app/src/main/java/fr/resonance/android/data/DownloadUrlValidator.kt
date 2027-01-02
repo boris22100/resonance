@@ -7,7 +7,7 @@ fun interface DownloadUrlValidator {
     fun validate(rawUrl: String): HttpUrl
 }
 
-class QobuzDownloadUrlValidator : DownloadUrlValidator {
+class TidalDownloadUrlValidator : DownloadUrlValidator {
     override fun validate(rawUrl: String): HttpUrl {
         val url = rawUrl.toHttpUrlOrNull() ?: throw DownloadException("URL de téléchargement invalide")
         val allowed = ALLOWED_HOSTS.any { host ->
@@ -26,6 +26,6 @@ class QobuzDownloadUrlValidator : DownloadUrlValidator {
     }
 
     private companion object {
-        val ALLOWED_HOSTS = setOf("qobuz.com", "qobuz.io")
+        val ALLOWED_HOSTS = setOf("tidal.com", "tidal.io", "tidalhifi.com")
     }
 }

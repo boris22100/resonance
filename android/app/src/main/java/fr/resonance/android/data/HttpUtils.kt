@@ -22,7 +22,7 @@ internal fun executeLimited(
         client.newCall(request).execute().use { response ->
             val body = response.body
             if (body.contentLength() > maxBytes) {
-                throw QobuzException("Réponse trop volumineuse")
+                throw MusicException("Réponse trop volumineuse")
             }
             val buffer = Buffer()
             val source = body.source()
@@ -32,13 +32,13 @@ internal fun executeLimited(
                 if (count == -1L) break
             }
             if (buffer.size > maxBytes) {
-                throw QobuzException("Réponse trop volumineuse")
+                throw MusicException("Réponse trop volumineuse")
             }
             return LimitedResponse(response.code, response.headers, buffer.readByteArray())
         }
-    } catch (error: QobuzException) {
+    } catch (error: MusicException) {
         throw error
     } catch (_: Exception) {
-        throw QobuzNetworkException()
+        throw MusicNetworkException()
     }
 }

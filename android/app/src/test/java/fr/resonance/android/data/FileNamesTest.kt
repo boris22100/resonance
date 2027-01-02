@@ -14,8 +14,8 @@ class FileNamesTest {
             album = "Album",
             durationSeconds = 60,
         )
-        val name = FileNames.trackFileName(track)
-        assertTrue(name.endsWith("-${Long.MAX_VALUE}.mp3"))
+        val name = FileNames.trackFileName(track, "flac")
+        assertTrue(name.endsWith("-${Long.MAX_VALUE}.flac"))
         assertFalse(name.contains(".."))
         assertFalse(name.contains("/"))
         assertFalse(name.contains("\n"))

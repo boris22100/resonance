@@ -1,14 +1,16 @@
 <resources>
     <string name="app_name">Resonance</string>
-    <string name="mvp_description">MVP autonome Qobuz : recherche et téléchargement MP3 dans Music/Resonance. Abonnement requis, usage personnel.</string>
-    <string name="connection_title">Connexion Qobuz</string>
-    <string name="token_help">Copiez le jeton depuis localStorage de play.qobuz.com. Il est chiffré sur cet appareil et jamais journalisé.</string>
-    <string name="token_label">Jeton d’authentification Qobuz</string>
-    <string name="connect_action">Connecter Qobuz</string>
-    <string name="connected_account">Qobuz configuré</string>
+    <string name="mvp_description">MVP autonome Tidal : recherche et téléchargement HIGH/M4A ou LOSSLESS/FLAC dans Music/Resonance. Abonnement requis, usage personnel.</string>
+    <string name="connection_title">Connexion Tidal</string>
+    <string name="token_help">Copiez la valeur token de auth.json dans votre configuration tiddl existante. Ne copiez pas refresh_token. Le jeton est chiffré sur cet appareil et jamais journalisé.</string>
+    <string name="token_label">Jeton d’accès Tidal</string>
+    <string name="connect_action">Connecter Tidal</string>
+    <string name="connected_account">Tidal configuré</string>
     <string name="logout_action">Déconnexion</string>
+    <string name="quality_lossless">LOSSLESS · FLAC</string>
+    <string name="quality_high">HIGH · M4A</string>
     <string name="search_label">Titre ou artiste</string>
     <string name="search_action">Rechercher</string>
-    <string name="download_action">Télécharger en MP3</string>
+    <string name="download_action">Télécharger dans ce format</string>
     <string name="notification_permission">Autoriser les notifications de téléchargement</string>
 </resources>
