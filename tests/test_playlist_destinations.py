@@ -81,6 +81,7 @@ def test_tidal_create_and_add_contracts(tmp_path):
     destination, session = tidal_destination(
         tmp_path,
         FakeResponse(payload={"data": {"uuid": "playlist/id"}}),
+        FakeResponse(payload={"uuid": "playlist/id", "numberOfTracks": 100}, headers={"ETag": '"revision-1"'}),
         FakeResponse(payload={"addedItemIds": ["item1", "item2"]}),
     )
     created = destination.create_playlist("Mix privé", "Description")
@@ -93,15 +94,76 @@ def test_tidal_create_and_add_contracts(tmp_path):
     added = destination.add_tracks(created.id, ["1", "2"], 100)
     assert added == 2
     method, url, kwargs = session.calls[1]
+    assert method == "GET"
+    assert url == "https://api.tidal.com/v1/playlists/playlist%2Fid"
+    assert kwargs["params"] == {"countryCode": "FR"}
+    method, url, kwargs = session.calls[2]
     assert method == "POST"
     assert url == "https://api.tidal.com/v1/playlists/playlist%2Fid/items"
-    assert kwargs["params"] == {"limit": 2}
+    assert kwargs["params"] == {"countryCode": "FR", "limit": 2}
+    assert kwargs["headers"] == {"If-None-Match": '"revision-1"'}
     assert kwargs["data"] == {
         "onArtifactNotFound": "SKIP",
         "trackIds": "1,2",
         "toIndex": 100,
         "onDupes": "SKIP",
     }
+
+
+def test_tidal_add_refreshes_etag_after_precondition_failure(tmp_path, monkeypatch):
+    destination, session = tidal_destination(
+        tmp_path,
+        FakeResponse(payload={"uuid": "playlist-id"}, headers={"ETag": '"stale"'}),
+        FakeResponse(status_code=412),
+        FakeResponse(payload={"uuid": "playlist-id"}, headers={"etag": '"fresh"'}),
+        FakeResponse(payload={"addedItemIds": ["item1"]}),
+    )
+    sleeps = []
+    monkeypatch.setattr(destinations.time, "sleep", sleeps.append)
+    assert destination.add_tracks("playlist-id", ["1"], 0) == 1
+    assert sleeps == [0.25]
+    assert len(session.calls) == 4
+    assert session.calls[1][2]["headers"] == {"If-None-Match": '"stale"'}
+    assert session.calls[3][2]["headers"] == {"If-None-Match": '"fresh"'}
+
+
+def test_tidal_add_stops_after_three_precondition_failures(tmp_path, monkeypatch):
+    destination, session = tidal_destination(
+        tmp_path,
+        FakeResponse(payload={"uuid": "playlist-id"}, headers={"ETag": '"revision-1"'}),
+        FakeResponse(status_code=412),
+        FakeResponse(payload={"uuid": "playlist-id"}, headers={"ETag": '"revision-2"'}),
+        FakeResponse(status_code=412),
+        FakeResponse(payload={"uuid": "playlist-id"}, headers={"ETag": '"revision-3"'}),
+        FakeResponse(status_code=412),
+    )
+    sleeps = []
+    monkeypatch.setattr(destinations.time, "sleep", sleeps.append)
+    with pytest.raises(DestinationError, match="HTTP 412"):
+        destination.add_tracks("playlist-id", ["1"], 0)
+    assert sleeps == [0.25, 0.5]
+    assert len(session.calls) == 6
+
+
+def test_tidal_add_does_not_retry_other_errors(tmp_path):
+    destination, session = tidal_destination(
+        tmp_path,
+        FakeResponse(payload={"uuid": "playlist-id"}, headers={"ETag": '"revision"'}),
+        FakeResponse(status_code=400),
+    )
+    with pytest.raises(DestinationError, match="HTTP 400"):
+        destination.add_tracks("playlist-id", ["1"], 0)
+    assert len(session.calls) == 2
+
+
+def test_tidal_add_requires_playlist_revision(tmp_path):
+    destination, session = tidal_destination(
+        tmp_path,
+        FakeResponse(payload={"uuid": "playlist-id"}),
+    )
+    with pytest.raises(DestinationError, match="révision"):
+        destination.add_tracks("playlist-id", ["1"], 0)
+    assert len(session.calls) == 1
 
 
 def test_tidal_refreshes_once_on_unauthorized(tmp_path, monkeypatch):
