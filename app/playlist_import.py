@@ -79,14 +79,16 @@ def explain_no_match(source: SourceTrack, candidates: list[DestinationTrack]) ->
     return f"Aucune correspondance fiable{suffix}"
 
 
-def choose_match(source: SourceTrack, candidates: list[DestinationTrack]) -> tuple[DestinationTrack | None, str]:
+def choose_match_with_alternatives(
+    source: SourceTrack, candidates: list[DestinationTrack]
+) -> tuple[DestinationTrack | None, str, list[DestinationTrack]]:
     if source.isrc:
         isrc = _normalize_isrc(source.isrc)
         exact = [candidate for candidate in candidates if candidate.isrc and _normalize_isrc(candidate.isrc) == isrc]
         if len(exact) == 1:
-            return exact[0], ""
+            return exact[0], "", []
         if len(exact) > 1:
-            return None, "ISRC ambigu"
+            return None, "ISRC ambigu", exact
     scored = []
     for candidate in candidates:
         title_score, artist_score, duration_delta, score = _metadata_metrics(source, candidate)
@@ -99,11 +101,18 @@ def choose_match(source: SourceTrack, candidates: list[DestinationTrack]) -> tup
         if eligible:
             scored.append((score, candidate))
     if not scored:
-        return None, "Aucune correspondance fiable"
+        return None, "Aucune correspondance fiable", []
     scored.sort(key=lambda item: item[0], reverse=True)
     if len(scored) > 1 and scored[0][0] - scored[1][0] < 0.02:
-        return None, "Correspondance ambiguë"
-    return scored[0][1], ""
+        best_score = scored[0][0]
+        alternatives = [candidate for score, candidate in scored if best_score - score < 0.02]
+        return None, "Correspondance ambiguë", alternatives
+    return scored[0][1], "", []
+
+
+def choose_match(source: SourceTrack, candidates: list[DestinationTrack]) -> tuple[DestinationTrack | None, str]:
+    candidate, reason, _ = choose_match_with_alternatives(source, candidates)
+    return candidate, reason
 
 
 def _clean_name(value: str) -> str:
@@ -133,6 +142,7 @@ def import_playlist(
     fetcher=fetch_source_playlist,
     destination: Destination | None = None,
     delay: float = 0.12,
+    review_handler=None,
 ) -> dict:
     progress = progress or (lambda message: None)
     try:
@@ -160,7 +170,16 @@ def import_playlist(
             result["matched_count"] = len(matched)
             result["unmatched_count"] = len(result["unmatched"])
             raise PlaylistImportError(f"Recherche {provider} interrompue : {exc}", result) from None
-        candidate, reason = choose_match(track, candidates)
+        candidate, reason, alternatives = choose_match_with_alternatives(track, candidates)
+        if not candidate and alternatives and review_handler is not None:
+            selected = review_handler(track, alternatives, reason)
+            if selected is None:
+                candidate, reason = None, "Ignoré par l’utilisateur"
+            else:
+                candidate = next((item for item in alternatives if item.id == selected.id), None)
+                if candidate is None:
+                    raise PlaylistImportError("Choix de correspondance invalide", result)
+                reason = ""
         if candidate and candidate.id in seen_ids:
             candidate, reason = None, "Doublon ignoré"
         if not candidate and reason == "Aucune correspondance fiable":
