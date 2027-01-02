@@ -245,11 +245,11 @@ async function refreshJobs(){
 async function cancel(id){await api(`/api/downloads/${id}/cancel`,{method:'POST'});refreshJobs()}
 
 function renderImportJob(j){
-  const r=j.result||{},sourceName=r.source_name||j.url||'Playlist importée';
+  const r=j.result||{},sourceName=r.source_name||j.url||'Playlist importée',reportPrefix=String(j.id||j.started||'import');
   const destination=r.destination?`<p class="ok">Playlist privée créée : <strong>${esc(r.destination.name)}</strong> — ${link(r.destination.url,'Ouvrir dans '+providerNames[r.destination.provider])}</p>`:'';
   const warnings=(r.warnings||[]).map(w=>`<p class="mut">${esc(w)}</p>`).join('');
-  const matched=(r.matched||[]).length?`<details class="report"><summary>Titres associés (${r.matched.length})</summary><ul>${r.matched.map(t=>`<li>${esc(t.title)} — ${esc(t.artist)}<br><span class="mut">→ ${esc(t.destination_title)} — ${esc(t.destination_artist)}</span></li>`).join('')}</ul></details>`:'';
-  const unmatched=(r.unmatched||[]).length?`<details class="report"><summary>Titres non importés (${r.unmatched.length})</summary><ul>${r.unmatched.map(t=>`<li><strong>${esc(t.title)}</strong> — ${esc(t.artist)}<br><span class="mut">${esc(t.reason)}</span></li>`).join('')}</ul></details>`:'';
+  const matched=(r.matched||[]).length?`<details class="report" data-report-key="${esc(reportPrefix)}-matched"><summary>Titres associés (${r.matched.length})</summary><ul>${r.matched.map(t=>`<li>${esc(t.title)} — ${esc(t.artist)}<br><span class="mut">→ ${esc(t.destination_title)} — ${esc(t.destination_artist)}</span></li>`).join('')}</ul></details>`:'';
+  const unmatched=(r.unmatched||[]).length?`<details class="report" data-report-key="${esc(reportPrefix)}-unmatched"><summary>Titres non importés (${r.unmatched.length})</summary><ul>${r.unmatched.map(t=>`<li><strong>${esc(t.title)}</strong> — ${esc(t.artist)}<br><span class="mut">${esc(t.reason)}</span></li>`).join('')}</ul></details>`:'';
   return `<div class="job"><b>${link(r.source_url||j.url,sourceName)}</b>
     <span class="pill">${esc(providerNames[j.provider]||j.provider)}</span>
     <span class="pill ${j.status==='done'?'ok':j.status==='failed'?'err':''}">${esc(importStatusLabels[j.status]||j.status)}</span>
@@ -264,7 +264,11 @@ async function refreshImports(){
   importRefreshPending=true;
   try{
     const js=await api('/api/playlists/imports');
+    const openReports=new Set([...document.querySelectorAll('#importJobs details.report[open]')].map(report=>report.dataset.reportKey));
     $('#importJobs').innerHTML=js.length?js.map(renderImportJob).join(''):'Aucun import.';
+    for(const report of document.querySelectorAll('#importJobs details.report[data-report-key]')){
+      report.open=openReports.has(report.dataset.reportKey);
+    }
   }catch(err){$('#importJobs').innerHTML=`<p class="err">${esc(err.message)}</p>`}
   finally{importRefreshPending=false}
 }

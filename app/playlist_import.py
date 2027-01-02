@@ -41,6 +41,44 @@ def _normalize_isrc(value: str) -> str:
     return "".join(char for char in normalize_text(value) if char.isalnum())
 
 
+def _metadata_metrics(source: SourceTrack, candidate: DestinationTrack) -> tuple[float, float, int | None, float]:
+    title_score = _similarity(normalize_text(source.title), normalize_text(candidate.title))
+    artist_score = _similarity(normalize_text(source.artist), normalize_text(candidate.artist))
+    duration_delta = None
+    if source.duration_ms and candidate.duration_ms:
+        duration_delta = abs(source.duration_ms - candidate.duration_ms)
+    if duration_delta is None:
+        duration_score = 0.5
+    elif duration_delta <= 2000:
+        duration_score = 1.0
+    elif duration_delta <= 5000:
+        duration_score = 0.7
+    else:
+        duration_score = 0.0
+    score = 0.6 * title_score + 0.3 * artist_score + 0.1 * duration_score
+    return title_score, artist_score, duration_delta, score
+
+
+def explain_no_match(source: SourceTrack, candidates: list[DestinationTrack]) -> str:
+    if not candidates:
+        return "Aucune correspondance fiable : aucun résultat dans le catalogue"
+    title_score, artist_score, duration_delta, score = max(
+        (_metadata_metrics(source, candidate) for candidate in candidates),
+        key=lambda metrics: metrics[3],
+    )
+    reasons = []
+    if title_score < 0.88:
+        reasons.append("titre trop différent")
+    if artist_score < 0.70:
+        reasons.append("artiste trop différent")
+    if duration_delta is not None and duration_delta > 5000:
+        reasons.append("durée trop différente")
+    if not reasons and score < 0.84:
+        reasons.append("similarité globale insuffisante")
+    suffix = f" : {', '.join(reasons)}" if reasons else ""
+    return f"Aucune correspondance fiable{suffix}"
+
+
 def choose_match(source: SourceTrack, candidates: list[DestinationTrack]) -> tuple[DestinationTrack | None, str]:
     if source.isrc:
         isrc = _normalize_isrc(source.isrc)
@@ -49,24 +87,9 @@ def choose_match(source: SourceTrack, candidates: list[DestinationTrack]) -> tup
             return exact[0], ""
         if len(exact) > 1:
             return None, "ISRC ambigu"
-    source_title = normalize_text(source.title)
-    source_artist = normalize_text(source.artist)
     scored = []
     for candidate in candidates:
-        title_score = _similarity(source_title, normalize_text(candidate.title))
-        artist_score = _similarity(source_artist, normalize_text(candidate.artist))
-        duration_delta = None
-        if source.duration_ms and candidate.duration_ms:
-            duration_delta = abs(source.duration_ms - candidate.duration_ms)
-        if duration_delta is None:
-            duration_score = 0.5
-        elif duration_delta <= 2000:
-            duration_score = 1.0
-        elif duration_delta <= 5000:
-            duration_score = 0.7
-        else:
-            duration_score = 0.0
-        score = 0.6 * title_score + 0.3 * artist_score + 0.1 * duration_score
+        title_score, artist_score, duration_delta, score = _metadata_metrics(source, candidate)
         eligible = (
             title_score >= 0.88
             and artist_score >= 0.70
@@ -140,6 +163,8 @@ def import_playlist(
         candidate, reason = choose_match(track, candidates)
         if candidate and candidate.id in seen_ids:
             candidate, reason = None, "Doublon ignoré"
+        if not candidate and reason == "Aucune correspondance fiable":
+            reason = explain_no_match(track, candidates)
         if candidate:
             seen_ids.add(candidate.id)
             matched.append((track, candidate))

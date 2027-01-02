@@ -4,7 +4,7 @@ import pytest
 
 import app.playlist_import as playlist_import
 from app.playlist_destinations import CreatedPlaylist, DestinationError, DestinationTrack
-from app.playlist_import import PlaylistImportError, choose_match, import_playlist, normalize_text
+from app.playlist_import import PlaylistImportError, choose_match, explain_no_match, import_playlist, normalize_text
 from app.playlist_sources import SourceError, SourcePlaylist, SourceRef, SourceTrack
 
 
@@ -121,6 +121,20 @@ def test_metadata_match_requires_artist_title_score_and_duration():
     assert match is None and reason == "Aucune correspondance fiable"
 
 
+def test_no_match_explanation_distinguishes_catalog_title_artist_and_duration():
+    source = source_track(isrc=None, title="Chanson", artist="Artiste", duration_ms=180000)
+    assert explain_no_match(source, []) == "Aucune correspondance fiable : aucun résultat dans le catalogue"
+    assert explain_no_match(source, [
+        DestinationTrack("title", "Autre titre", "Artiste", 180000),
+    ]) == "Aucune correspondance fiable : titre trop différent"
+    assert explain_no_match(source, [
+        DestinationTrack("artist", "Chanson", "Quelqu’un d’autre", 180000),
+    ]) == "Aucune correspondance fiable : artiste trop différent"
+    assert explain_no_match(source, [
+        DestinationTrack("duration", "Chanson", "Artiste", 190000),
+    ]) == "Aucune correspondance fiable : durée trop différente"
+
+
 def test_close_metadata_scores_are_ambiguous():
     source = source_track(isrc=None, title="Chanson", artist="Artiste")
     candidates = [
@@ -169,6 +183,9 @@ def test_zero_reliable_match_never_creates_a_playlist():
         run_import(destination, [source_track(1), source_track(2)])
     assert caught.value.result["matched_count"] == 0
     assert caught.value.result["unmatched_count"] == 2
+    assert {item["reason"] for item in caught.value.result["unmatched"]} == {
+        "Aucune correspondance fiable : aucun résultat dans le catalogue",
+    }
     assert destination.created is None
     assert destination.adds == []
 
