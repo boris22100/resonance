@@ -99,13 +99,13 @@ def _seconds_ms(value) -> int | None:
 def _tidal_track(item: dict) -> DestinationTrack | None:
     if not item.get("id"):
         return None
-    artist = (item.get("artist") or {}).get("name")
-    if not artist:
-        artist = ", ".join(
-            (artist.get("name") or "").strip()
-            for artist in item.get("artists") or []
-            if artist.get("name")
-        )
+    primary_artist = (item.get("artist") or {}).get("name")
+    artists = [primary_artist.strip()] if primary_artist and primary_artist.strip() else []
+    for entry in item.get("artists") or []:
+        name = (entry.get("name") or "").strip()
+        if name and name not in artists:
+            artists.append(name)
+    artist = ", ".join(artists)
     return DestinationTrack(
         id=str(item["id"]),
         title=_versioned_title(item.get("title") or "", item.get("version")),
