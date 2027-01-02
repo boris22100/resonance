@@ -29,7 +29,9 @@ cd android
 ./gradlew testDebugUnitTest lintDebug assembleDebug
 ```
 
-L’APK debug est généré dans `app/build/outputs/apk/debug/app-debug.apk`. Le workflow `.github/workflows/android.yml` exécute les mêmes vérifications sur les pull requests, sans publier d’artefact.
+L’APK debug est généré dans `app/build/outputs/apk/debug/app-debug.apk`. Le workflow `.github/workflows/android.yml` exécute les mêmes vérifications sur les pull requests et dépose l’APK dans les artifacts GitHub Actions pendant 14 jours, sans publication sur un store.
+
+L’artifact est signé avec la clé **debug** et réservé aux tests personnels. Android peut demander d’autoriser l’installation depuis une source inconnue. Il ne convient pas à une distribution en production.
 
 ## Connexion
 

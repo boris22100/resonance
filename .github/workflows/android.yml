@@ -35,3 +35,10 @@ jobs:
       - name: Tests, lint et APK debug
         working-directory: android
         run: ./gradlew --no-daemon testDebugUnitTest lintDebug assembleDebug
+      - name: Publier l’APK debug
+        uses: actions/upload-artifact@v7
+        with:
+          name: resonance-android-mvp-debug
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
