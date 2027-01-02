@@ -56,3 +56,11 @@ def test_html_ids_are_unique_and_tabs_have_a_keyboard_navigation_handler():
     assert "ArrowLeft" in script and "ArrowRight" in script
     assert "connected.tidal=tidal.logged_in;connected.qobuz=qobuz.logged_in" in script
     assert "$('#importTab').hidden=!any" in script
+
+
+def test_import_report_refresh_preserves_open_details():
+    script = load_page().find("script").get_text()
+    assert 'data-report-key="${esc(reportPrefix)}-matched"' in script
+    assert 'data-report-key="${esc(reportPrefix)}-unmatched"' in script
+    assert "document.querySelectorAll('#importJobs details.report[open]')" in script
+    assert "report.open=openReports.has(report.dataset.reportKey)" in script
