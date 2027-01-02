@@ -257,7 +257,7 @@ def test_playlist_import_job_running_then_done(client, monkeypatch):
     release = threading.Event()
     captured = {}
 
-    def fake_import(ref, provider, name, tidal_path, qobuz_path, progress):
+    def fake_import(ref, provider, name, tidal_path, qobuz_path, progress, **kwargs):
         captured.update(ref=ref, provider=provider, name=name, tidal_path=tidal_path, qobuz_path=qobuz_path)
         started.set()
         assert release.wait(5)
@@ -314,7 +314,7 @@ def test_playlist_import_expected_failure_preserves_result(client, monkeypatch):
 
     login(client)
 
-    def fake_import(*args):
+    def fake_import(*args, **kwargs):
         raise PlaylistImportError("Aucune correspondance fiable", {
             "matched_count": 0,
             "unmatched_count": 2,
@@ -337,7 +337,7 @@ def test_playlist_import_unexpected_error_does_not_leak_details(client, monkeypa
     login(client)
     secret = "sensitive-runtime-detail"
 
-    def fake_import(*args):
+    def fake_import(*args, **kwargs):
         raise RuntimeError(secret)
 
     monkeypatch.setattr(main, "run_playlist_import", fake_import)
@@ -348,3 +348,65 @@ def test_playlist_import_unexpected_error_does_not_leak_details(client, monkeypa
     assert job["status"] == "failed"
     assert job["last"] == "Erreur inattendue (RuntimeError)"
     assert secret not in str(job)
+
+
+def test_playlist_import_waits_for_review_and_validates_candidate(client, monkeypatch):
+    import app.main as main
+    from app.playlist_destinations import DestinationTrack
+    from app.playlist_sources import SourceTrack
+
+    login(client)
+    entered = threading.Event()
+    calls = []
+
+    def fake_import(ref, provider, name, tidal_path, qobuz_path, progress, review_handler=None):
+        calls.append("search")
+        entered.set()
+        selected = review_handler(
+            SourceTrack("Titre ambigu", "Artiste"),
+            [
+                DestinationTrack("candidate-1", "Titre ambigu", "Artiste", 180000),
+                DestinationTrack("candidate-2", "Titre ambigu", "Artiste", 180000),
+            ],
+            "Correspondance ambiguë",
+        )
+        calls.append("create")
+        return {
+            "source": ref.kind,
+            "source_name": "Mix public",
+            "source_url": ref.url,
+            "matched_count": int(selected is not None),
+            "unmatched_count": int(selected is None),
+            "matched": [],
+            "unmatched": [],
+            "warnings": [],
+            "added_count": int(selected is not None),
+        }
+
+    monkeypatch.setattr(main, "run_playlist_import", fake_import)
+    response = client.post("/api/playlists/import", json={
+        "provider": "tidal", "url": "https://www.deezer.com/playlist/1479458365",
+    })
+    assert response.status_code == 200
+    jid = response.json()["id"]
+    assert entered.wait(2)
+    job = wait_for(lambda: (j := client.get(f"/api/playlists/imports/{jid}").json()).get("status") == "review" and j)
+    assert calls == ["search"]
+    assert job["review"]["title"] == "Titre ambigu"
+    assert [candidate["id"] for candidate in job["review"]["candidates"]] == ["candidate-1", "candidate-2"]
+    assert "event" not in job
+    review_id = job["review"]["id"]
+
+    stale = client.post(f"/api/playlists/imports/{jid}/review", json={"review_id": "stale", "candidate_id": "candidate-1"})
+    assert stale.status_code == 409
+    invalid = client.post(f"/api/playlists/imports/{jid}/review", json={"review_id": review_id, "candidate_id": "not-proposed"})
+    assert invalid.status_code == 400
+    assert client.get(f"/api/playlists/imports/{jid}").json()["status"] == "review"
+
+    accepted = client.post(f"/api/playlists/imports/{jid}/review", json={"review_id": review_id, "candidate_id": "candidate-2"})
+    assert accepted.status_code == 200
+    job = wait_for(lambda: (j := client.get(f"/api/playlists/imports/{jid}").json()).get("status") == "done" and j)
+    assert calls == ["search", "create"]
+    assert job["result"]["matched_count"] == 1
+    assert job["review"] is None
+    assert client.post(f"/api/playlists/imports/{jid}/review", json={"review_id": review_id, "candidate_id": None}).status_code == 409

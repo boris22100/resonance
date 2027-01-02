@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import tempfile
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -43,6 +44,7 @@ app = FastAPI(title="Resonance")
 login_state: dict = {"proc": None, "url": None, "status": "idle", "log": []}
 jobs: dict[str, dict] = {}
 import_jobs: dict[str, dict] = {}
+import_reviews: dict[str, dict] = {}
 qobuz_login_running = False
 
 
@@ -348,6 +350,11 @@ class PlaylistImportReq(BaseModel):
     name: str | None = None
 
 
+class PlaylistReviewReq(BaseModel):
+    review_id: str
+    candidate_id: str | None = None
+
+
 async def run_job(job: dict, cmd: list[str], extra_env: dict | None = None):
     secret = qobuz_credentials()[1] if job.get("provider") == "qobuz" else ""
     proc = await asyncio.create_subprocess_exec(
@@ -380,6 +387,36 @@ async def run_import_job(job: dict, ref: SourceRef, requested_name: str | None):
         job["log"] = job["log"][-400:]
         print(f"[import {job['id']}] {line}", flush=True)
 
+    def review_handler(track, candidates, reason):
+        state = {"id": uuid.uuid4().hex[:8], "event": threading.Event(), "candidates": candidates, "decision": None}
+        import_reviews[job["id"]] = state
+        job["review"] = {
+            "id": state["id"],
+            "title": track.title,
+            "artist": track.artist,
+            "reason": reason,
+            "candidates": [
+                {
+                    "id": candidate.id,
+                    "title": candidate.title,
+                    "artist": candidate.artist,
+                    "duration_ms": candidate.duration_ms,
+                    "isrc": candidate.isrc,
+                }
+                for candidate in candidates
+            ],
+        }
+        job["status"] = "review"
+        progress(f"Validation requise : {track.title}")
+        try:
+            state["event"].wait()
+            return state["decision"]
+        finally:
+            import_reviews.pop(job["id"], None)
+            job["review"] = None
+            if job["status"] == "review":
+                job["status"] = "running"
+
     try:
         result = await asyncio.to_thread(
             run_playlist_import,
@@ -389,6 +426,7 @@ async def run_import_job(job: dict, ref: SourceRef, requested_name: str | None):
             AUTH_FILE,
             QOBUZ_CONFIG_FILE,
             progress,
+            review_handler=review_handler,
         )
         job["result"] = result
         job["status"] = "done"
@@ -492,6 +530,7 @@ async def start_playlist_import(req: PlaylistImportReq):
         "url": ref.url,
         "name": req.name or "",
         "status": "running",
+        "review": None,
         "log": [],
         "started": time.time(),
     }
@@ -510,6 +549,31 @@ def get_playlist_import(jid: str):
     if jid not in import_jobs:
         raise HTTPException(404)
     return public(import_jobs[jid], full=True)
+
+
+@app.post("/api/playlists/imports/{jid}/review")
+async def review_playlist_import(jid: str, req: PlaylistReviewReq):
+    job = import_jobs.get(jid)
+    if job is None:
+        raise HTTPException(404, "Import introuvable")
+    state = import_reviews.get(jid)
+    if job.get("status") != "review" or state is None:
+        raise HTTPException(409, "Cet import n’attend pas de validation")
+    if req.review_id != state["id"]:
+        raise HTTPException(409, "Cette validation a expiré")
+    candidate = None
+    if req.candidate_id is not None:
+        candidate = next(
+            (item for item in state["candidates"] if item.id == req.candidate_id),
+            None,
+        )
+        if candidate is None:
+            raise HTTPException(400, "Candidat de correspondance invalide")
+    state["decision"] = candidate
+    job["status"] = "running"
+    job["review"] = None
+    state["event"].set()
+    return public(job)
 
 
 @app.get("/")

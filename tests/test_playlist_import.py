@@ -1,3 +1,4 @@
+import threading
 from pathlib import Path
 
 import pytest
@@ -106,6 +107,8 @@ def test_multiple_exact_isrc_matches_are_ambiguous():
     match, reason = choose_match(source, candidates)
     assert match is None
     assert reason == "ISRC ambigu"
+    _, _, alternatives = playlist_import.choose_match_with_alternatives(source, candidates)
+    assert alternatives == candidates
 
 
 def test_metadata_match_requires_artist_title_score_and_duration():
@@ -144,6 +147,99 @@ def test_close_metadata_scores_are_ambiguous():
     match, reason = choose_match(source, candidates)
     assert match is None
     assert reason == "Correspondance ambiguë"
+
+
+def test_ambiguous_match_exposes_tied_candidates_only():
+    source = source_track(isrc=None, title="Chanson", artist="Artiste", duration_ms=180000)
+    candidates = [
+        DestinationTrack("1", "Chanson", "Artiste", 180000),
+        DestinationTrack("2", "Chanson", "Artiste", 180000),
+        DestinationTrack("3", "Chanson", "Artiste", 184000),
+    ]
+    match, reason, alternatives = playlist_import.choose_match_with_alternatives(source, candidates)
+    assert match is None
+    assert reason == "Correspondance ambiguë"
+    assert [candidate.id for candidate in alternatives] == ["1", "2"]
+
+
+def test_user_can_approve_an_ambiguous_match():
+    source = source_track(isrc=None, title="Chanson", artist="Artiste", duration_ms=180000)
+    candidates = [
+        DestinationTrack("1", "Chanson", "Artiste", 180000),
+        DestinationTrack("2", "Chanson", "Artiste", 180000),
+    ]
+    destination = FakeDestination(search_results=lambda track: candidates)
+    reviews = []
+
+    def review(track, options, reason):
+        reviews.append((track, options, reason))
+        return options[1]
+
+    result = run_import(destination, [source], review_handler=review)
+    assert result["matched_count"] == 1
+    assert result["added_count"] == 1
+    assert result["unmatched"] == []
+    assert destination.adds[0][1] == ["2"]
+    assert reviews[0][2] == "Correspondance ambiguë"
+
+
+def test_import_pauses_before_creation_until_user_reviews():
+    source = source_track(isrc=None, title="Chanson", artist="Artiste", duration_ms=180000)
+    candidates = [
+        DestinationTrack("1", "Chanson", "Artiste", 180000),
+        DestinationTrack("2", "Chanson", "Artiste", 180000),
+    ]
+    destination = FakeDestination(search_results=lambda track: candidates)
+    entered = threading.Event()
+    release = threading.Event()
+    outcome = {}
+
+    def review(track, options, reason):
+        entered.set()
+        assert release.wait(2)
+        return options[0]
+
+    def run():
+        try:
+            outcome["result"] = run_import(destination, [source], review_handler=review)
+        except Exception as exc:
+            outcome["error"] = exc
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    try:
+        assert entered.wait(2)
+        assert destination.created is None
+        assert destination.adds == []
+    finally:
+        release.set()
+        thread.join(2)
+    assert not thread.is_alive()
+    assert "error" not in outcome
+    assert outcome["result"]["added_count"] == 1
+    assert destination.created is not None
+
+
+def test_user_can_reject_an_ambiguous_match_without_blocking_reliable_tracks():
+    tracks = [
+        source_track(1, isrc=None, title="Fiable", artist="Artiste", duration_ms=180000),
+        source_track(2, isrc=None, title="Ambigu", artist="Artiste", duration_ms=180000),
+    ]
+
+    def results(track):
+        if track.title == "Fiable":
+            return [DestinationTrack("reliable", track.title, track.artist, track.duration_ms)]
+        return [
+            DestinationTrack("ambiguous-1", track.title, track.artist, track.duration_ms),
+            DestinationTrack("ambiguous-2", track.title, track.artist, track.duration_ms),
+        ]
+
+    destination = FakeDestination(search_results=results)
+    result = run_import(destination, tracks, review_handler=lambda track, options, reason: None)
+    assert result["matched_count"] == 1
+    assert result["added_count"] == 1
+    assert result["unmatched"][0]["reason"] == "Ignoré par l’utilisateur"
+    assert destination.adds[0][1] == ["reliable"]
 
 
 def test_unicode_metadata_can_match():

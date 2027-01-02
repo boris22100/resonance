@@ -27,6 +27,7 @@ a{color:var(--acc)}.job{border-top:1px solid var(--line);padding:10px 0}.job:fir
 .tab[aria-selected=true]{color:var(--acc);border-bottom-color:var(--acc)}
 .report{margin:8px 0}.report summary{cursor:pointer;color:var(--acc)}.report ul{padding-left:20px;max-height:240px;overflow:auto}
 .report li{margin:6px 0;font-size:13px}.destination-link{word-break:break-all}
+.review{border:1px solid var(--line);border-radius:8px;padding:12px;margin:12px 0}.review fieldset{border:0;padding:0;margin:0 0 10px}.review legend{color:var(--acc);font-weight:600;padding:0}.review-option{display:flex;gap:8px;align-items:flex-start;margin:8px 0}.review-option input{width:auto;flex:0 0 auto;margin:5px 0 0;padding:0;accent-color:var(--acc)}.review-option span{flex:1}.review [data-review-error]{display:block;margin-top:8px}
 </style>
 </head>
 <body><main>
@@ -95,7 +96,7 @@ a{color:var(--acc)}.job{border-top:1px solid var(--line);padding:10px 0}.job:fir
     <p class="help" id="importSourceHelp">La playlist source doit être publique et accessible sans connexion. Spotify expose au maximum ses 50 premiers titres via sa page publique.</p>
     <label for="importName">Nom de la playlist de destination (facultatif)</label>
     <input id="importName" type="text" maxlength="100" placeholder="Reprend le nom de la playlist source">
-    <p class="help"><strong>Création dans le compte :</strong> une playlist <strong>privée</strong> sera créée dans la destination choisie et les titres reconnus y seront ajoutés, par lots de 100, dans la limite de 500 titres. Les titres non reconnus ou ambigus seront listés dans le rapport. Aucun fichier audio ne sera téléchargé.</p>
+    <p class="help"><strong>Création dans le compte :</strong> une playlist <strong>privée</strong> sera créée dans la destination choisie et les titres reconnus y seront ajoutés, par lots de 100, dans la limite de 500 titres. Les correspondances fiables sont automatiques ; les cas ambigus te demanderont un choix avant la création. Les titres refusés ou non reconnus seront listés dans le rapport. Aucun fichier audio ne sera téléchargé.</p>
     <p><button id="importGo" type="submit" disabled>Importer dans le compte</button> <span id="importMsg" class="err" role="alert"></span></p>
   </form>
 </section>
@@ -116,7 +117,7 @@ const qualityOptions={
   tidal:[['max',"MAX : FLAC jusqu'à 24-bit/192 kHz"],['high','HIGH : FLAC 16-bit/44,1 kHz'],['normal','NORMAL : AAC 320 kbps'],['low','LOW : AAC 96 kbps']],
   qobuz:[['27',"MAX : FLAC jusqu'à 24-bit/192 kHz"],['7','HI-RES : FLAC 24-bit/96 kHz'],['6','LOSSLESS : FLAC 16-bit/44,1 kHz'],['5','MP3 : 320 kbps']]
 };
-const importStatusLabels={running:'En cours',done:'Terminé',failed:'Échec'};
+const importStatusLabels={running:'En cours',review:'À valider',done:'Terminé',failed:'Échec'};
 
 function anyConnected(){return connected.tidal||connected.qobuz}
 function activateTab(name,focus=false){
@@ -244,18 +245,30 @@ async function refreshJobs(){
 }
 async function cancel(id){await api(`/api/downloads/${id}/cancel`,{method:'POST'});refreshJobs()}
 
+function renderImportReview(j){
+  if(j.status!=='review'||!j.review)return '';
+  const r=j.review;
+  const options=r.candidates.map(candidate=>{
+    const meta=[candidate.artist,candidate.duration_ms?`${Math.round(candidate.duration_ms/1000)} s`:'',candidate.isrc||''].filter(Boolean).join(' · ');
+    return `<label class="review-option"><input type="radio" name="choice" value="${esc(candidate.id)}" required><span><strong>${esc(candidate.title)}</strong><br><span class="mut">${esc(meta)}</span></span></label>`;
+  }).join('');
+  return `<form class="review" data-review-job="${esc(j.id)}" data-review-id="${esc(r.id)}"><fieldset><legend>Correspondance à valider</legend>
+    <p><strong>${esc(r.title)}</strong> — ${esc(r.artist)}<br><span class="mut">${esc(r.reason)}</span></p>
+    ${options}<label class="review-option"><input type="radio" name="choice" value="" required><span>Ne pas importer ce titre</span></label>
+    </fieldset><button type="submit">Confirmer le choix</button><span class="err" data-review-error role="alert"></span></form>`;
+}
 function renderImportJob(j){
   const r=j.result||{},sourceName=r.source_name||j.url||'Playlist importée',reportPrefix=String(j.id||j.started||'import');
   const destination=r.destination?`<p class="ok">Playlist privée créée : <strong>${esc(r.destination.name)}</strong> — ${link(r.destination.url,'Ouvrir dans '+providerNames[r.destination.provider])}</p>`:'';
   const warnings=(r.warnings||[]).map(w=>`<p class="mut">${esc(w)}</p>`).join('');
   const matched=(r.matched||[]).length?`<details class="report" data-report-key="${esc(reportPrefix)}-matched"><summary>Titres associés (${r.matched.length})</summary><ul>${r.matched.map(t=>`<li>${esc(t.title)} — ${esc(t.artist)}<br><span class="mut">→ ${esc(t.destination_title)} — ${esc(t.destination_artist)}</span></li>`).join('')}</ul></details>`:'';
   const unmatched=(r.unmatched||[]).length?`<details class="report" data-report-key="${esc(reportPrefix)}-unmatched"><summary>Titres non importés (${r.unmatched.length})</summary><ul>${r.unmatched.map(t=>`<li><strong>${esc(t.title)}</strong> — ${esc(t.artist)}<br><span class="mut">${esc(t.reason)}</span></li>`).join('')}</ul></details>`:'';
+  const counts=j.status==='review'?'<p class="mut">Analyse en pause : les correspondances fiables seront importées après tes choix.</p>':`<p class="mut">${esc(r.added_count||0)} titres ajoutés · ${esc(r.matched_count||0)} correspondances · ${esc(r.unmatched_count||0)} titres non importés</p>`;
   return `<div class="job"><b>${link(r.source_url||j.url,sourceName)}</b>
     <span class="pill">${esc(providerNames[j.provider]||j.provider)}</span>
     <span class="pill ${j.status==='done'?'ok':j.status==='failed'?'err':''}">${esc(importStatusLabels[j.status]||j.status)}</span>
     <span class="mut">${esc(r.source||j.source||'')}</span>
-    ${destination}
-    <p class="mut">${esc(r.added_count||0)} titres ajoutés · ${esc(r.matched_count||0)} correspondances · ${esc(r.unmatched_count||0)} titres non importés</p>
+    ${destination}${renderImportReview(j)}${counts}
     ${warnings}${matched}${unmatched}${r.error?`<p class="err">${esc(r.error)}</p>`:''}
     <pre aria-label="Journal de l’import">${esc((j.log||[]).slice(-8).join('\n')||'…')}</pre></div>`;
 }
@@ -265,13 +278,34 @@ async function refreshImports(){
   try{
     const js=await api('/api/playlists/imports');
     const openReports=new Set([...document.querySelectorAll('#importJobs details.report[open]')].map(report=>report.dataset.reportKey));
+    const reviewChoices=new Map([...document.querySelectorAll('#importJobs form[data-review-job]')].map(form=>[form.dataset.reviewJob+':'+form.dataset.reviewId,new FormData(form).get('choice')]));
     $('#importJobs').innerHTML=js.length?js.map(renderImportJob).join(''):'Aucun import.';
     for(const report of document.querySelectorAll('#importJobs details.report[data-report-key]')){
       report.open=openReports.has(report.dataset.reportKey);
     }
+    for(const form of document.querySelectorAll('#importJobs form[data-review-job]')){
+      const reviewKey=form.dataset.reviewJob+':'+form.dataset.reviewId;
+      if(!reviewChoices.has(reviewKey))continue;
+      const choice=reviewChoices.get(reviewKey);
+      if(choice===null)continue;
+      for(const input of form.querySelectorAll('input[name="choice"]'))input.checked=input.value===choice;
+    }
   }catch(err){$('#importJobs').innerHTML=`<p class="err">${esc(err.message)}</p>`}
   finally{importRefreshPending=false}
 }
+$('#importJobs').addEventListener('submit',async e=>{
+  const form=e.target.closest('form[data-review-job]');
+  if(!form)return;
+  e.preventDefault();
+  const choice=new FormData(form).get('choice'),button=form.querySelector('button[type="submit"]'),error=form.querySelector('[data-review-error]');
+  if(typeof choice!=='string'){error.textContent='Choisis une proposition ou refuse le titre.';return}
+  button.disabled=true;error.textContent='';
+  try{
+    await api(`/api/playlists/imports/${encodeURIComponent(form.dataset.reviewJob)}/review`,{method:'POST',body:JSON.stringify({review_id:form.dataset.reviewId,candidate_id:choice||null})});
+    await refreshImports();
+  }catch(err){error.textContent=err.message}
+  finally{button.disabled=false}
+});
 $('#importForm').onsubmit=async e=>{
   e.preventDefault();
   if(importStarting)return;

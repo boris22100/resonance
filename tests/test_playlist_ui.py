@@ -64,3 +64,14 @@ def test_import_report_refresh_preserves_open_details():
     assert 'data-report-key="${esc(reportPrefix)}-unmatched"' in script
     assert "document.querySelectorAll('#importJobs details.report[open]')" in script
     assert "report.open=openReports.has(report.dataset.reportKey)" in script
+
+
+def test_ambiguous_import_review_has_explicit_choices_and_preserves_selection():
+    script = load_page().find("script").get_text()
+    assert "review:'À valider'" in script
+    assert 'data-review-job="${esc(j.id)}"' in script
+    assert 'value="" required' in script
+    assert "candidate_id:choice||null" in script
+    assert "review_id:form.dataset.reviewId" in script
+    assert "const reviewChoices=new Map" in script
+    assert "input.checked=input.value===choice" in script

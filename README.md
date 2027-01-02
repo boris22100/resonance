@@ -36,7 +36,7 @@ L’onglet **Import de playlist** apparaît dès qu’un compte Tidal ou Qobuz e
 2. Collez l’URL d’une playlist source publique, accessible sans connexion.
 3. Facultativement, choisissez son nom, puis cliquez sur **Importer dans le compte**.
 
-L’import **crée une playlist privée** dans le compte de destination et y ajoute les titres reconnus ; il ne télécharge aucun fichier audio. La recherche utilise l’ISRC lorsqu’il est disponible, puis une correspondance prudente du titre, de l’artiste et de la durée. Les titres non trouvés, ambigus ou en doublon sont listés dans le rapport. Si aucune correspondance fiable n’est trouvée, aucune playlist n’est créée.
+L’import **crée une playlist privée** dans le compte de destination et y ajoute les titres reconnus ; il ne télécharge aucun fichier audio. La recherche utilise l’ISRC lorsqu’il est disponible, puis une correspondance prudente du titre, de l’artiste et de la durée. Les correspondances fiables sont acceptées automatiquement. Lorsqu’une correspondance est ambiguë, l’import se met en pause **avant de créer la playlist** et demande de choisir un candidat ou de refuser le titre ; les titres non trouvés, refusés ou en doublon sont listés dans le rapport. Si aucun titre n’est retenu, aucune playlist n’est créée.
 
 Limites et particularités :
 - 500 titres source maximum, ajoutés par lots de 100 avec une pause de 120 ms entre les recherches ;
