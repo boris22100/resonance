@@ -151,12 +151,15 @@ class TidalDestination(Destination):
             raise DestinationError("Session Tidal expirée : reconnectez le compte") from None
         self.session.headers.update({"Authorization": f"Bearer {self.token}"})
 
-    def _request(self, method: str, url: str, _retry=True, **kwargs):
+    def _request_response(self, method: str, url: str, _retry=True, **kwargs):
         response = self._send(method, url, **kwargs)
         if response.status_code == 401 and _retry:
             self._refresh()
-            return self._request(method, url, _retry=False, **kwargs)
-        return self._validate(response)
+            return self._request_response(method, url, _retry=False, **kwargs)
+        return response
+
+    def _request(self, method: str, url: str, _retry=True, **kwargs):
+        return self._validate(self._request_response(method, url, _retry=_retry, **kwargs))
 
     def search(self, track: SourceTrack) -> list[DestinationTrack]:
         query = f"{track.artist} {track.title}".strip()[:200]
@@ -182,23 +185,43 @@ class TidalDestination(Destination):
         playlist_id = str(playlist_id)
         return CreatedPlaylist(playlist_id, f"https://tidal.com/browse/playlist/{quote(playlist_id, safe='')}")
 
+    def _playlist_etag(self, playlist_id: str) -> str:
+        response = self._request(
+            "GET",
+            f"https://api.tidal.com/v1/playlists/{quote(playlist_id, safe='')}",
+            params={"countryCode": self.country_code},
+        )
+        etag = response.headers.get("ETag") or response.headers.get("etag")
+        if not etag:
+            raise DestinationError("Tidal n’a pas retourné la révision de la playlist")
+        return etag
+
     def add_tracks(self, playlist_id: str, track_ids: list[str], offset: int) -> int:
         if not track_ids:
             return 0
-        response = self._request(
-            "POST",
-            f"https://api.tidal.com/v1/playlists/{quote(playlist_id, safe='')}/items",
-            params={"limit": len(track_ids)},
-            data={
-                "onArtifactNotFound": "SKIP",
-                "trackIds": ",".join(track_ids),
-                "toIndex": offset,
-                "onDupes": "SKIP",
-            },
-        )
-        payload = self._json(response)
-        added = payload.get("addedItemIds")
-        return len(added) if isinstance(added, list) else len(track_ids)
+        url = f"https://api.tidal.com/v1/playlists/{quote(playlist_id, safe='')}/items"
+        for attempt in range(3):
+            etag = self._playlist_etag(playlist_id)
+            response = self._request_response(
+                "POST",
+                url,
+                params={"countryCode": self.country_code, "limit": len(track_ids)},
+                data={
+                    "onArtifactNotFound": "SKIP",
+                    "trackIds": ",".join(track_ids),
+                    "toIndex": offset,
+                    "onDupes": "SKIP",
+                },
+                headers={"If-None-Match": etag},
+            )
+            if response.status_code == 412 and attempt < 2:
+                time.sleep(0.25 * (2 ** attempt))
+                continue
+            self._validate(response)
+            payload = self._json(response)
+            added = payload.get("addedItemIds")
+            return len(added) if isinstance(added, list) else len(track_ids)
+        raise DestinationError("Tidal : HTTP 412")
 
 
 def _qobuz_track(item: dict) -> DestinationTrack | None:
