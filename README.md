@@ -4,10 +4,6 @@ Interface web conteneurisée pour [tiddl](https://github.com/oskvr37/tiddl) (Tid
 
 > Un abonnement payant actif pour le service choisi est requis. Usage personnel uniquement : ces outils ne sont pas affiliés aux plateformes et leur usage doit respecter leurs CGU et la loi locale.
 
-## Application Android autonome
-
-Un client natif Kotlin/Jetpack Compose est en cours de développement dans [`android/`](android/README.md), indépendamment du service Docker. Le MVP actuel permet de rechercher et télécharger des titres **Tidal en HIGH/M4A ou LOSSLESS/FLAC** sur Android 10+, avec stockage du jeton dans Android Keystore et téléchargements en arrière-plan. Le Hi-Res DASH, le renouvellement du jeton et les playlists ne sont pas encore pris en charge par ce client.
-
 ## Démarrage
 
 Prérequis : Docker Engine ou Docker Desktop avec Compose v2.
@@ -64,4 +60,4 @@ Docker ne peut pas parcourir tout votre disque : on choisit **deux niveaux** :
 - L’import valide chaque URL source, pagination et redirection avant la requête, limite la taille des réponses et refuse les redirections des API de destination. Les jetons Tidal et Qobuz ne sont jamais inclus dans les rapports ou les journaux.
 
 ## CI (GitHub Actions)
-`.github/workflows/ci.yml` exécute les tests (pytest, Python 3.13), pip-audit, gitleaks, pa11y-ci (WCAG 2 AA), puis le build **linux/amd64**, Trivy et un smoke test. `.github/workflows/android.yml` exécute les tests JVM, le lint et le build de l’APK Android. Les pull requests sont testées sans publication sur un store ou un registre ; l’APK debug Android est déposé comme artifact temporaire. L’image est publiée sur `ghcr.io/<owner>/resonance` lors des pushs sur `main`, des tags `v*` et des exécutions planifiées. Dependabot surveille pip, Docker, Gradle et GitHub Actions.
+`.github/workflows/ci.yml` exécute les tests (pytest, Python 3.13), pip-audit, gitleaks, pa11y-ci (WCAG 2 AA), puis le build **linux/amd64**, Trivy et un smoke test. Les pull requests sont testées sans publication sur un registre. L’image est publiée sur `ghcr.io/<owner>/resonance` lors des pushs sur `main`, des tags `v*` et des exécutions planifiées. Dependabot surveille pip, Docker et GitHub Actions.
