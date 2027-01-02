@@ -149,17 +149,52 @@ def test_close_metadata_scores_are_ambiguous():
     assert reason == "Correspondance ambiguë"
 
 
-def test_ambiguous_match_exposes_tied_candidates_only():
-    source = source_track(isrc=None, title="Chanson", artist="Artiste", duration_ms=180000)
+def test_ambiguous_review_exposes_all_eligible_candidates():
+    source = SourceTrack("Forever and Ever, Amen", "Randy Travis", 212640)
     candidates = [
-        DestinationTrack("1", "Chanson", "Artiste", 180000),
-        DestinationTrack("2", "Chanson", "Artiste", 180000),
-        DestinationTrack("3", "Chanson", "Artiste", 184000),
+        DestinationTrack("live", "Forever and Ever, Amen", "Randy Travis", 212640),
+        DestinationTrack("remaster", "Forever and Ever, Amen", "Randy Travis", 212640),
+        DestinationTrack("original", "Forever and Ever, Amen", "Randy Travis", 216000),
     ]
     match, reason, alternatives = playlist_import.choose_match_with_alternatives(source, candidates)
     assert match is None
     assert reason == "Correspondance ambiguë"
-    assert [candidate.id for candidate in alternatives] == ["1", "2"]
+    assert [candidate.id for candidate in alternatives] == ["live", "remaster", "original"]
+    assert choose_match(source, candidates) == (None, "Correspondance ambiguë")
+
+
+def test_featuring_suffixes_match_existing_base_tracks():
+    cases = [
+        (
+            SourceTrack("Knee Deep (feat. Jimmy Buffett)", "Zac Brown Band, Jimmy Buffett", 203173),
+            DestinationTrack("knee", "Knee Deep", "Zac Brown Band", 203173),
+        ),
+        (
+            SourceTrack("I Had Some Help (Feat. Morgan Wallen)", "Post Malone, Morgan Wallen", 178205),
+            DestinationTrack("help", "I Had Some Help", "Post Malone", 178205),
+        ),
+        (
+            SourceTrack("Bullets & Blades (feat. Kehlani)", "Shaboozey, Kehlani", 195952),
+            DestinationTrack("bullets", "Bullets and Blades", "Shaboozey", 195952),
+        ),
+    ]
+    for source, candidate in cases:
+        match, reason = choose_match(source, [candidate])
+        assert match == candidate, (source.title, reason)
+
+
+def test_featuring_normalization_keeps_artist_and_duration_guards():
+    source = SourceTrack("Knee Deep (feat. Jimmy Buffett)", "Zac Brown Band, Jimmy Buffett", 203173)
+    wrong_guest = DestinationTrack("guest", "Knee Deep", "Zac Brown Band, Someone Else", 203173)
+    assert choose_match(source, [wrong_guest])[0] is None
+    assert "artiste trop différent" in explain_no_match(source, [wrong_guest])
+    wrong_title_guest = DestinationTrack("title-guest", "Knee Deep (feat. Someone Else)", "Zac Brown Band", 203173)
+    assert choose_match(source, [wrong_title_guest])[0] is None
+    wrong_artist = DestinationTrack("artist", "Knee Deep", "Another Artist", 203173)
+    assert choose_match(source, [wrong_artist])[0] is None
+    wrong_duration = DestinationTrack("duration", "Knee Deep", "Zac Brown Band", 210000)
+    assert choose_match(source, [wrong_duration])[0] is None
+    assert "durée trop différente" in explain_no_match(source, [wrong_duration])
 
 
 def test_user_can_approve_an_ambiguous_match():

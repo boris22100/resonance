@@ -41,9 +41,68 @@ def _normalize_isrc(value: str) -> str:
     return "".join(char for char in normalize_text(value) if char.isalnum())
 
 
+_FEATURING_SUFFIX = re.compile(
+    r"\s*[\(\[]\s*(?:feat\.?|featuring|ft\.?|with)\s+[^)\]]+[\)\]]\s*$",
+    re.IGNORECASE,
+)
+_FEATURED_TITLE = re.compile(
+    r"[\(\[]\s*(?:feat\.?|featuring|ft\.?|with)\s+([^)\]]+)[\)\]]",
+    re.IGNORECASE,
+)
+_ARTIST_SEPARATOR = re.compile(r"\s*(?:,|\b(?:feat|featuring|ft|with)\b\.?)\s*", re.IGNORECASE)
+
+
+def _title_forms(value: str) -> set[str]:
+    value = (value or "").strip()
+    forms = {normalize_text(value)}
+    base = _FEATURING_SUFFIX.sub("", value).strip()
+    if base != value:
+        forms.add(normalize_text(base))
+    return forms
+
+
+def _artist_forms(value: str) -> set[str]:
+    forms = {normalize_text(value)}
+    primary = _ARTIST_SEPARATOR.split(value or "", maxsplit=1)[0]
+    forms.add(normalize_text(primary))
+    return forms
+
+
+def _split_featured(value: str) -> set[str]:
+    names = set()
+    for name in re.split(r",|\s+&\s+|\s+and\s+", value or "", flags=re.IGNORECASE):
+        normalized = normalize_text(name)
+        if normalized:
+            names.add(normalized)
+    return names
+
+
+def _featured_names(title: str, artist: str) -> set[str]:
+    names = set()
+    for match in _FEATURED_TITLE.finditer(title or ""):
+        names.update(_split_featured(match.group(1)))
+    parts = _ARTIST_SEPARATOR.split(artist or "", maxsplit=1)
+    if len(parts) > 1:
+        names.update(_split_featured(parts[1]))
+    return names
+
+
+def _featured_compatible(source: SourceTrack, candidate: DestinationTrack) -> bool:
+    source_names = _featured_names(source.title, source.artist)
+    candidate_names = _featured_names(candidate.title, candidate.artist)
+    if source_names and candidate_names:
+        return not source_names.isdisjoint(candidate_names)
+    return not candidate_names or bool(source_names)
+
+
 def _metadata_metrics(source: SourceTrack, candidate: DestinationTrack) -> tuple[float, float, int | None, float]:
     title_score = _similarity(normalize_text(source.title), normalize_text(candidate.title))
     artist_score = _similarity(normalize_text(source.artist), normalize_text(candidate.artist))
+    if _featured_compatible(source, candidate):
+        if (_title_forms(source.title) & _title_forms(candidate.title)) - {""}:
+            title_score = 1.0
+        if (_artist_forms(source.artist) & _artist_forms(candidate.artist)) - {""}:
+            artist_score = 1.0
     duration_delta = None
     if source.duration_ms and candidate.duration_ms:
         duration_delta = abs(source.duration_ms - candidate.duration_ms)
@@ -62,14 +121,14 @@ def _metadata_metrics(source: SourceTrack, candidate: DestinationTrack) -> tuple
 def explain_no_match(source: SourceTrack, candidates: list[DestinationTrack]) -> str:
     if not candidates:
         return "Aucune correspondance fiable : aucun résultat dans le catalogue"
-    title_score, artist_score, duration_delta, score = max(
-        (_metadata_metrics(source, candidate) for candidate in candidates),
-        key=lambda metrics: metrics[3],
+    best_candidate, (title_score, artist_score, duration_delta, score) = max(
+        ((candidate, _metadata_metrics(source, candidate)) for candidate in candidates),
+        key=lambda item: item[1][3],
     )
     reasons = []
     if title_score < 0.88:
         reasons.append("titre trop différent")
-    if artist_score < 0.70:
+    if artist_score < 0.70 or not _featured_compatible(source, best_candidate):
         reasons.append("artiste trop différent")
     if duration_delta is not None and duration_delta > 5000:
         reasons.append("durée trop différente")
@@ -93,7 +152,8 @@ def choose_match_with_alternatives(
     for candidate in candidates:
         title_score, artist_score, duration_delta, score = _metadata_metrics(source, candidate)
         eligible = (
-            title_score >= 0.88
+            _featured_compatible(source, candidate)
+            and title_score >= 0.88
             and artist_score >= 0.70
             and score >= 0.84
             and (duration_delta is None or duration_delta <= 5000)
@@ -104,8 +164,7 @@ def choose_match_with_alternatives(
         return None, "Aucune correspondance fiable", []
     scored.sort(key=lambda item: item[0], reverse=True)
     if len(scored) > 1 and scored[0][0] - scored[1][0] < 0.02:
-        best_score = scored[0][0]
-        alternatives = [candidate for score, candidate in scored if best_score - score < 0.02]
+        alternatives = [candidate for _, candidate in scored]
         return None, "Correspondance ambiguë", alternatives
     return scored[0][1], "", []
 

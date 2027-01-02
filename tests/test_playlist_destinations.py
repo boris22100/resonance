@@ -77,6 +77,18 @@ def test_tidal_search_contract_and_track_parsing(tmp_path):
     assert session.headers["Authorization"] == "Bearer tidal-test-token"
 
 
+def test_tidal_track_keeps_primary_and_featured_artists():
+    track = destinations._tidal_track({
+        "id": 42,
+        "title": "Chanson",
+        "artist": {"name": "Artiste"},
+        "artists": [{"name": "Artiste"}, {"name": "Invité"}],
+        "duration": 178,
+    })
+    assert track is not None
+    assert track.artist == "Artiste, Invité"
+
+
 def test_tidal_create_and_add_contracts(tmp_path):
     destination, session = tidal_destination(
         tmp_path,
